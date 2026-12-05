@@ -1,0 +1,165 @@
+<p align="center"><img src="docs/brand/feedback-duck.svg" width="96" alt="Feedback Duck"></p>
+
+# Feedback Duck Worker
+
+A stateless Cloudflare Worker that turns in-app feedback into GitHub issues.
+Apps send one HTTP POST request. The Worker keeps no database.
+GitHub stores all report text. Cloudflare R2 stores only private-repo screenshots.
+
+- **Website:** https://feedbackduck.eslamx.com
+- **Mobile SDKs (iOS & Android):** https://github.com/FeedbackDuck/sdk
+
+## Deploy with one click
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/FeedbackDuck/worker)
+
+The button copies this repository to your GitHub account, creates the R2 bucket and rate limits, and deploys the Worker. The Worker has no public URL yet: `workers_dev` is off on purpose. Finish these steps in your copy:
+
+1. Run `bun run setup:github-app` to create your own GitHub App. Install it on the repos that get feedback.
+2. Run the two `wrangler secret put` commands that the setup prints (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`).
+3. Copy `apps.example.json` to `apps.json` and add your apps. `apps.json` is in `.gitignore`, so commit it with `git add -f apps.json`. Keep your copy private if you do not want to show your app list.
+4. Add a custom domain under `routes` in `wrangler.jsonc` (see [Add a custom domain](#4-add-a-custom-domain)) and set `SCREENSHOT_BASE_URL` to `https://<your-domain>/v1/s/`.
+5. Push. Cloudflare Workers Builds deploys the new version. Send a test with `scripts/smoke.sh`.
+
+## How it works
+
+1. An app sends `POST /v1/feedback` with a JSON body that matches `contract/feedback.v1.schema.json`.
+2. The Worker checks the payload, the `appId` in `apps.json`, and two rate limits.
+3. The Worker signs a GitHub App JWT with WebCrypto and gets an installation token.
+4. The Worker checks the repository `private` flag. It drops `email` and `screenshot` for public repositories.
+5. The Worker creates a labeled GitHub issue and returns `201`.
+
+## Manual deployment
+
+### 1. Clone and install
+
+```bash
+git clone https://github.com/FeedbackDuck/worker.git
+cd worker
+bun install
+```
+
+### 2. Create your GitHub App
+
+Run the manifest setup command to register a private GitHub App:
+
+```bash
+bun run setup:github-app
+```
+
+Pass `--org <your-org>` to create the App under a GitHub organization instead of your personal account:
+
+```bash
+bun run setup:github-app --org your-org
+```
+
+The command opens your browser to confirm App creation with these permissions:
+
+- **Issues:** Read and write
+- **Metadata:** Read-only
+- **Webhooks:** Disabled
+
+When GitHub redirects back, the command converts the key to PKCS#8 and writes it with mode `0600`.
+It prints your App ID and the exact `wrangler secret put` commands without printing the key.
+
+Install the new GitHub App on each target repository or organization.
+
+### 3. Configure `apps.json`
+
+Copy the example file and add your applications:
+
+```bash
+cp apps.example.json apps.json
+```
+
+`apps.json` is gitignored so your private repository list stays out of git:
+
+```json
+{
+  "my-app-ios": {
+    "repo": "your-org/my-app-ios",
+    "enabled": true,
+    "origins": []
+  },
+  "my-app-web": {
+    "repo": "your-org/my-app-web",
+    "enabled": true,
+    "origins": ["https://app.example.com"]
+  }
+}
+```
+
+- `appId` is a public key, not a secret.
+- `origins` lists allowed browser origins for web apps. Native apps send no `Origin` header.
+- Set `"enabled": false` and redeploy to disable an app immediately.
+
+### 4. Add a custom domain
+
+`wrangler.jsonc` keeps `workers_dev` and `preview_urls` off by default.
+Add a custom domain route under `routes` and set `SCREENSHOT_BASE_URL` to match:
+
+```jsonc
+{
+  "vars": {
+    "SCREENSHOT_BASE_URL": "https://feedback.example.com/v1/s/"
+  },
+  "routes": [
+    { "pattern": "feedback.example.com", "custom_domain": true }
+  ]
+}
+```
+
+### 5. Set secrets and deploy
+
+```bash
+bunx wrangler secret put GITHUB_APP_ID
+bunx wrangler secret put GITHUB_APP_PRIVATE_KEY < .github-app.pkcs8.pem
+./scripts/verify.sh && bunx wrangler deploy
+```
+
+Delete `.github-app.pkcs8.pem` after you save the key in your password manager.
+
+## Screenshots and R2
+
+Clients can attach one optional `screenshot` field in `POST /v1/feedback` as base64 JPEG data:
+
+- Decoded size: 1 to 460800 bytes.
+- Dimensions: 1 to 2048 pixels per side.
+- Request body cap: 720896 bytes with a screenshot, 16384 bytes for the text part.
+
+For public repositories, the Worker drops screenshots.
+For private repositories, the Worker writes the JPEG to the `SHOTS` R2 bucket and links it in the issue.
+`GET` and `HEAD /v1/s/<32-hex>.jpg` serve stored images with `nosniff`, `noindex`, and sandbox CSP headers.
+Configure an R2 bucket lifecycle rule to expire objects under `shots/` after 180 days.
+
+## Privacy
+
+- The Worker writes no logs.
+- Workers observability and logpush stay off.
+- The Worker stores no report text.
+- R2 stores only private-repo screenshots for 180 days.
+- The Worker drops `email` and `screenshot` for public repositories.
+- The Worker uses `installId` only as a rate-limit key and never writes it to issues.
+
+## Local development
+
+Create a gitignored `.dev.vars` file with `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`.
+Then run:
+
+```bash
+bun run dev
+./scripts/smoke.sh --local
+```
+
+Run `./scripts/verify.sh` to execute typecheck, Biome checks, Vitest, and a Wrangler dry run.
+
+## Layout
+
+| Path | Purpose |
+| :--- | :--- |
+| `src/` | Worker code with zero runtime dependencies. |
+| `scripts/setup-github-app.ts` | GitHub App manifest registration CLI. |
+| `contract/` | JSON Schema 2020-12 and v1 API contract docs. |
+| `apps.example.json` | Example `apps.json` configuration. |
+| `scripts/verify.sh` | Typecheck, Biome, Vitest, and Wrangler dry run. |
+| `scripts/smoke.sh` | Sends one sample report to an endpoint. |

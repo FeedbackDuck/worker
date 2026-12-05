@@ -1,0 +1,12 @@
+{
+  "my-app-ios": {
+    "repo": "your-org/my-app-ios",
+    "enabled": true,
+    "origins": []
+  },
+  "my-app-web": {
+    "repo": "your-org/my-app-web",
+    "enabled": true,
+    "origins": ["https://app.example.com"]
+  }
+}

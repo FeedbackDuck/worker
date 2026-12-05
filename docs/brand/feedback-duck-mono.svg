@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <!-- 1-color silhouette: speech-bubble body + head + integrated bill, cutout eye + swept wing -->
+  <path fill="currentColor" fill-rule="evenodd" d="M276 54A84 84 0 0 1 356 112H443A33 33 0 0 1 443 178H360V296A92 92 0 0 1 268 388H184L104 440Q92 447 95 434L114 385A90 90 0 0 1 56 300A90 90 0 0 1 146 210H192V138A84 84 0 0 1 276 54ZM292 100A26 26 0 1 0 292 152A26 26 0 1 0 292 100ZM122 278A15 15 0 0 1 146 258Q192 316 268 280A15 15 0 0 1 280 308Q184 352 122 278Z"/>
+</svg>

@@ -1,0 +1,38 @@
+{
+  "name": "feedback-duck-worker",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "repository": "https://github.com/FeedbackDuck/worker",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build": "node scripts/ensure-apps.mjs",
+    "deploy": "wrangler deploy",
+    "setup:github-app": "bun run scripts/setup-github-app.ts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json --noEmit",
+    "check": "biome check .",
+    "test": "vitest run"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SCREENSHOT_BASE_URL": {
+        "description": "Public HTTPS base URL for stored screenshots (for example `https://feedback.example.com/v1/s/`)."
+      },
+      "GITHUB_APP_ID": {
+        "description": "GitHub App ID from `bun run setup:github-app`."
+      },
+      "GITHUB_APP_PRIVATE_KEY": {
+        "description": "PKCS#8 private key PEM from `bun run setup:github-app`."
+      }
+    }
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@cloudflare/vitest-plugin": "1.10.3",
+    "@cloudflare/workers-types": "5.20261202.1",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2",
+    "wrangler": "4.171.0"
+  }
+}
