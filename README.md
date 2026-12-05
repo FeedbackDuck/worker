@@ -27,7 +27,7 @@ The button copies this repository to your GitHub account, creates the R2 bucket 
 2. The Worker checks the payload, the `appId` in `apps.json`, and two rate limits.
 3. The Worker signs a GitHub App JWT with WebCrypto and gets an installation token.
 4. The Worker checks the repository `private` flag. It drops `email` and `screenshot` for public repositories.
-5. The Worker creates a labeled GitHub issue and returns `201`.
+5. The Worker creates a labeled GitHub issue and returns `201`. For public repositories, the response also carries `issueUrl`. SDK v2 shows it as a "View on GitHub" link on the thanks step.
 
 ## Manual deployment
 
