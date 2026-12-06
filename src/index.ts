@@ -99,7 +99,7 @@ async function putScreenshot(
   if (state.screenshot !== null || state.screenshotFailed) {
     return;
   }
-  const origin = mediaOrigin(env.SCREENSHOT_BASE_URL);
+  const origin = mediaOrigin(env.MEDIA_BASE_URL);
   if (origin === null) {
     state.screenshotFailed = true;
     return;
@@ -128,7 +128,7 @@ async function putAudio(
   if (state.audio !== null || state.audioFailed) {
     return;
   }
-  const origin = mediaOrigin(env.SCREENSHOT_BASE_URL);
+  const origin = mediaOrigin(env.MEDIA_BASE_URL);
   if (origin === null) {
     state.audioFailed = true;
     return;

@@ -19,7 +19,7 @@ This release is a breaking change. It has no aliases and no deprecation path.
 - The `screenshot` part now carries raw JPEG bytes. The Worker no longer reads base64 from the report.
 - The report part uses `"v": 2`.
 - The issue body adds a voice note line with the duration and the expiry date.
-- `SCREENSHOT_BASE_URL` is now the public origin only. The Worker builds `/v2/s/` and `/v2/a/` links from it.
+- `SCREENSHOT_BASE_URL` is renamed to `MEDIA_BASE_URL` with no alias. It holds the public origin only. The Worker builds `/v2/s/` and `/v2/a/` links from it.
 - The R2 lifecycle rule must cover `voice/` too. Keep the 180-day expiry.
 
 ### Removed
@@ -40,7 +40,7 @@ This release is a breaking change. It has no aliases and no deprecation path.
 | Body cap 720896 bytes | Body cap 1200000 bytes and report cap 16384 bytes |
 | `GET /v1/s/<hex>.jpg` | `GET /v2/s/<hex>.jpg` |
 | No audio route | `GET /v2/a/<hex>.m4a` with range support |
-| `SCREENSHOT_BASE_URL` ends with `/v1/s/` | `SCREENSHOT_BASE_URL` is the origin only |
+| `SCREENSHOT_BASE_URL` ends with `/v1/s/` | `MEDIA_BASE_URL` is the origin only |
 
 ## 1.0.0
 

@@ -16,7 +16,7 @@
   },
   "cloudflare": {
     "bindings": {
-      "SCREENSHOT_BASE_URL": {
+      "MEDIA_BASE_URL": {
         "description": "Public HTTPS origin for stored media (for example `https://feedback.example.com`). The Worker builds `/v2/s/` and `/v2/a/` links from it."
       },
       "GITHUB_APP_ID": {

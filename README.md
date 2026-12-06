@@ -18,7 +18,7 @@ The button copies this repository to your GitHub account, creates the R2 bucket 
 1. Run `bun run setup:github-app` to create your own GitHub App. Install it on the repos that get feedback.
 2. Run the two `wrangler secret put` commands that the setup prints (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`).
 3. Copy `apps.example.json` to `apps.json` and add your apps. `apps.json` is in `.gitignore`, so commit it with `git add -f apps.json`. Keep your copy private if you do not want to show your app list.
-4. Add a custom domain under `routes` in `wrangler.jsonc` (see [Add a custom domain](#4-add-a-custom-domain)) and set `SCREENSHOT_BASE_URL` to `https://<your-domain>`.
+4. Add a custom domain under `routes` in `wrangler.jsonc` (see [Add a custom domain](#4-add-a-custom-domain)) and set `MEDIA_BASE_URL` to `https://<your-domain>`.
 5. Push. Cloudflare Workers Builds deploys the new version. Send a test with `scripts/smoke.sh`.
 
 ## How it works
@@ -96,12 +96,12 @@ cp apps.example.json apps.json
 ### 4. Add a custom domain
 
 `wrangler.jsonc` keeps `workers_dev` and `preview_urls` off by default.
-Add a custom domain route under `routes` and set `SCREENSHOT_BASE_URL` to the same origin:
+Add a custom domain route under `routes` and set `MEDIA_BASE_URL` to the same origin:
 
 ```jsonc
 {
   "vars": {
-    "SCREENSHOT_BASE_URL": "https://feedback.example.com"
+    "MEDIA_BASE_URL": "https://feedback.example.com"
   },
   "routes": [
     { "pattern": "feedback.example.com", "custom_domain": true }

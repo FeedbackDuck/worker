@@ -67,7 +67,7 @@ function fakeEnv(installOk = true, appOk = true, shots: R2Bucket = createR2Mock(
     RL_INSTALL: createLimiter(installOk),
     RL_APP: createLimiter(appOk),
     SHOTS: shots,
-    SCREENSHOT_BASE_URL: "https://feedback.example.com",
+    MEDIA_BASE_URL: "https://feedback.example.com",
     GITHUB_APP_ID: "123456",
     GITHUB_APP_PRIVATE_KEY: privateKeyPem,
   };
@@ -926,11 +926,11 @@ describe("screenshots", () => {
     expect(body).not.toContain("![Screenshot]");
   });
 
-  it("files the issue without media when SCREENSHOT_BASE_URL is not https", async () => {
+  it("files the issue without media when MEDIA_BASE_URL is not https", async () => {
     const jpeg = buildTinyJpeg({ width: 100, height: 100 });
     const r2 = createR2Mock();
     const mock = githubMock({ isPrivate: true });
-    const env = { ...fakeEnv(true, true, r2.bucket), SCREENSHOT_BASE_URL: "" };
+    const env = { ...fakeEnv(true, true, r2.bucket), MEDIA_BASE_URL: "" };
     const response = await sendReport(
       sampleBody(),
       [screenshotPart(jpeg)],
