@@ -6,7 +6,7 @@ We welcome bug reports, documentation fixes, and pull requests.
 
 1. Open an issue first to describe the change and your reason.
 2. Wait for alignment on scope before you write large changes.
-3. Keep the v1 request and response contract unchanged.
+3. Keep the v2 request and response contract unchanged.
 
 ## Checks
 

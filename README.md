@@ -3,8 +3,8 @@
 # Feedback Duck Worker
 
 A stateless Cloudflare Worker that turns in-app feedback into GitHub issues.
-Apps send one HTTP POST request. The Worker keeps no database.
-GitHub stores all report text. Cloudflare R2 stores only private-repo screenshots.
+Apps send one multipart HTTP POST request. The Worker keeps no database.
+GitHub stores all report text. Cloudflare R2 stores private-repo screenshots and voice notes.
 
 - **Website:** https://feedbackduck.eslamx.com
 - **Mobile SDKs (iOS & Android):** https://github.com/FeedbackDuck/sdk
@@ -18,15 +18,15 @@ The button copies this repository to your GitHub account, creates the R2 bucket 
 1. Run `bun run setup:github-app` to create your own GitHub App. Install it on the repos that get feedback.
 2. Run the two `wrangler secret put` commands that the setup prints (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`).
 3. Copy `apps.example.json` to `apps.json` and add your apps. `apps.json` is in `.gitignore`, so commit it with `git add -f apps.json`. Keep your copy private if you do not want to show your app list.
-4. Add a custom domain under `routes` in `wrangler.jsonc` (see [Add a custom domain](#4-add-a-custom-domain)) and set `SCREENSHOT_BASE_URL` to `https://<your-domain>/v1/s/`.
+4. Add a custom domain under `routes` in `wrangler.jsonc` (see [Add a custom domain](#4-add-a-custom-domain)) and set `SCREENSHOT_BASE_URL` to `https://<your-domain>`.
 5. Push. Cloudflare Workers Builds deploys the new version. Send a test with `scripts/smoke.sh`.
 
 ## How it works
 
-1. An app sends `POST /v1/feedback` with a JSON body that matches `contract/feedback.v1.schema.json`.
-2. The Worker checks the payload, the `appId` in `apps.json`, and two rate limits.
+1. An app sends `POST /v2/feedback` with a `multipart/form-data` body. The `report` part matches `contract/feedback.v2.schema.json`.
+2. The Worker checks the parts, the `appId` in `apps.json`, and two rate limits.
 3. The Worker signs a GitHub App JWT with WebCrypto and gets an installation token.
-4. The Worker checks the repository `private` flag. It drops `email` and `screenshot` for public repositories.
+4. The Worker checks the repository `private` flag. It drops `email`, `screenshot`, and `audio` for public repositories.
 5. The Worker creates a labeled GitHub issue and returns `201`. For public repositories, the response also carries `issueUrl`. SDK v2 shows it as a "View on GitHub" link on the thanks step.
 
 ## Manual deployment
@@ -96,12 +96,12 @@ cp apps.example.json apps.json
 ### 4. Add a custom domain
 
 `wrangler.jsonc` keeps `workers_dev` and `preview_urls` off by default.
-Add a custom domain route under `routes` and set `SCREENSHOT_BASE_URL` to match:
+Add a custom domain route under `routes` and set `SCREENSHOT_BASE_URL` to the same origin:
 
 ```jsonc
 {
   "vars": {
-    "SCREENSHOT_BASE_URL": "https://feedback.example.com/v1/s/"
+    "SCREENSHOT_BASE_URL": "https://feedback.example.com"
   },
   "routes": [
     { "pattern": "feedback.example.com", "custom_domain": true }
@@ -119,26 +119,36 @@ bunx wrangler secret put GITHUB_APP_PRIVATE_KEY < .github-app.pkcs8.pem
 
 Delete `.github-app.pkcs8.pem` after you save the key in your password manager.
 
-## Screenshots and R2
+## Screenshots, voice notes, and R2
 
-Clients can attach one optional `screenshot` field in `POST /v1/feedback` as base64 JPEG data:
+`POST /v2/feedback` takes up to three parts:
 
-- Decoded size: 1 to 460800 bytes.
-- Dimensions: 1 to 2048 pixels per side.
-- Request body cap: 720896 bytes with a screenshot, 16384 bytes for the text part.
+- `report` (required): JSON text. It matches `contract/feedback.v2.schema.json`. Max 16384 bytes.
+- `screenshot` (optional): raw JPEG data. Decoded size 1 to 460800 bytes. 1 to 2048 pixels per side.
+- `audio` (optional): raw AAC data in an `.m4a` container. Size 1 to 524288 bytes. Duration 1 to 125 seconds.
 
-For public repositories, the Worker drops screenshots.
-For private repositories, the Worker writes the JPEG to the `SHOTS` R2 bucket and links it in the issue.
-`GET` and `HEAD /v1/s/<32-hex>.jpg` serve stored images with `nosniff`, `noindex`, and sandbox CSP headers.
-Configure an R2 bucket lifecycle rule to expire objects under `shots/` after 180 days.
+The total request body cap is 1200000 bytes.
+
+For public repositories, the Worker drops the email, the screenshot, and the voice note.
+For private repositories, the Worker writes the JPEG under `shots/` and the voice note under `voice/` in the `SHOTS` R2 bucket.
+It then links both files in the issue.
+
+`GET` and `HEAD` serve stored media:
+
+- `/v2/s/<32-hex>.jpg` returns the JPEG.
+- `/v2/a/<32-hex>.m4a` returns the voice note with `audio/mp4`. It supports single `Range: bytes=` requests, because Safari needs them to play media.
+
+Both paths send `nosniff`, `noindex`, and sandbox CSP headers.
+Configure an R2 bucket lifecycle rule to expire objects after 180 days.
+The rule must cover `voice/` as well as `shots/`. You can also apply it to the whole bucket.
 
 ## Privacy
 
 - The Worker writes no logs.
 - Workers observability and logpush stay off.
 - The Worker stores no report text.
-- R2 stores only private-repo screenshots for 180 days.
-- The Worker drops `email` and `screenshot` for public repositories.
+- R2 stores only private-repo screenshots and voice notes for 180 days.
+- The Worker drops `email`, `screenshot`, and `audio` for public repositories.
 - The Worker uses `installId` only as a rate-limit key and never writes it to issues.
 
 ## Local development
@@ -159,7 +169,8 @@ Run `./scripts/verify.sh` to execute typecheck, Biome checks, Vitest, and a Wran
 | :--- | :--- |
 | `src/` | Worker code with zero runtime dependencies. |
 | `scripts/setup-github-app.ts` | GitHub App manifest registration CLI. |
-| `contract/` | JSON Schema 2020-12 and v1 API contract docs. |
+| `contract/` | JSON Schema 2020-12 and v2 API contract docs. |
+| `CHANGELOG.md` | Release history and the v1 to v2 migration table. |
 | `apps.example.json` | Example `apps.json` configuration. |
 | `scripts/verify.sh` | Typecheck, Biome, Vitest, and Wrangler dry run. |
 | `scripts/smoke.sh` | Sends one sample report to an endpoint. |

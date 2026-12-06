@@ -1,6 +1,6 @@
 {
   "name": "feedback-duck-worker",
-  "version": "1.0.0",
+  "version": "3.0.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -17,7 +17,7 @@
   "cloudflare": {
     "bindings": {
       "SCREENSHOT_BASE_URL": {
-        "description": "Public HTTPS base URL for stored screenshots (for example `https://feedback.example.com/v1/s/`)."
+        "description": "Public HTTPS origin for stored media (for example `https://feedback.example.com`). The Worker builds `/v2/s/` and `/v2/a/` links from it."
       },
       "GITHUB_APP_ID": {
         "description": "GitHub App ID from `bun run setup:github-app`."

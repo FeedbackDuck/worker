@@ -1,5 +1,5 @@
 import { type AppLookup, isKnownOrigin, lookupApp } from "./apps";
-import { type FeedbackV1, parseFeedback } from "./contract";
+import { type FeedbackV2, parseReport } from "./contract";
 import type { Env } from "./env";
 import { evictInstallationToken, getInstallationToken } from "./github/app-auth";
 import { createIssue, GitHubApiError, getRepoVisibility } from "./github/issues";
@@ -12,65 +12,20 @@ import {
 import { checkLimits, RETRY_AFTER_SECONDS } from "./guard/rate-limit";
 import { errorJson, json } from "./http";
 import { formatIssue } from "./issue/format";
+import { isMultipartContentType, parseMultipart } from "./multipart";
 
-const MAX_TEXT_BODY_BYTES = 16384;
-// 614400 base64 bytes + a 16384-byte text part + room for JSON escapes
-// (`\uXXXX` pairs in the message, `\/` in base64).
-const MAX_BODY_BYTES = 720896;
-// The text part may grow by this much from JSON key and quote overhead.
-const TEXT_PART_SLACK = 64;
 const ALLOW = "POST, OPTIONS";
 const IMAGE_ALLOW = "GET, HEAD";
-const SCREENSHOT_PATH = /^\/v1\/s\/([0-9a-f]{32})\.jpg$/;
+const SCREENSHOT_PATH = /^\/v2\/s\/([0-9a-f]{32})\.jpg$/;
+const AUDIO_PATH = /^\/v2\/a\/([0-9a-f]{32})\.m4a$/;
 
-type BodyResult =
-  | { ok: true; text: string; byteLength: number }
-  | { ok: false; status: number; error: string };
-
-const TOO_LARGE: BodyResult = { ok: false, status: 413, error: "payload_too_large" };
-
-// Check the declared size first. Then stream the body and stop at the cap,
-// so a chunked body with no Content-Length is never fully buffered.
-async function readBody(request: Request): Promise<BodyResult> {
-  const declared = request.headers.get("content-length");
-  if (declared !== null) {
-    const size = Number(declared);
-    if (Number.isFinite(size) && size > MAX_BODY_BYTES) {
-      return TOO_LARGE;
-    }
-  }
-  if (request.body === null) {
-    return { ok: true, text: "", byteLength: 0 };
-  }
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      total += value.byteLength;
-      if (total > MAX_BODY_BYTES) {
-        await reader.cancel();
-        return TOO_LARGE;
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return { ok: false, status: 400, error: "invalid_body" };
-  }
-
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, text: new TextDecoder().decode(bytes), byteLength: total };
-}
+const MEDIA_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "x-robots-tag": "noindex, nofollow",
+  "content-security-policy": "default-src 'none'; sandbox",
+  "referrer-policy": "no-referrer",
+  "cache-control": "private, max-age=86400",
+};
 
 // Early errors happen before the appId is known. Add CORS headers when the
 // origin belongs to any app, so a browser client can read the error.
@@ -81,13 +36,27 @@ function earlyCors(request: Request): Record<string, string> {
 
 type Target = { owner: string; repo: string };
 
-type UploadedShot = {
+type Media = {
+  screenshot: Uint8Array | undefined;
+  audio: Uint8Array | undefined;
+  audioSeconds: number | undefined;
+};
+
+type UploadedMedia = {
   key: string;
   url: string;
 };
 
-// "stored": object in R2. "failed": R2 put threw, file the issue without it.
-type ShotState = { current: UploadedShot | null; failed: boolean };
+// "current": object in R2. "failed": R2 put threw, file the issue without it.
+type MediaState = {
+  screenshot: UploadedMedia | null;
+  screenshotFailed: boolean;
+  audio: UploadedMedia | null;
+  audioFailed: boolean;
+};
+
+// A public repository stores nothing, so a report with no text has no body.
+class PublicEmptyMessageError extends Error {}
 
 function randomHex16(): string {
   const raw = crypto.getRandomValues(new Uint8Array(16));
@@ -99,16 +68,20 @@ function randomHex16(): string {
 }
 
 // Null when the base URL is not an absolute https URL (config bug).
-function screenshotUrlFor(baseUrl: string | undefined, hex: string): string | null {
-  if (typeof baseUrl !== "string" || !baseUrl.startsWith("https://")) {
+function mediaOrigin(baseUrl: string | undefined): string | null {
+  if (typeof baseUrl !== "string" || baseUrl.length === 0) {
     return null;
   }
-  const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
-  return `${base}${hex}.jpg`;
+  try {
+    const url = new URL(baseUrl);
+    return url.protocol === "https:" ? url.origin : null;
+  } catch {
+    return null;
+  }
 }
 
 // Only a definite non-2xx answer proves GitHub did not create the issue.
-// A network error or a malformed 2xx may hide a created issue that uses the image.
+// A network error or a malformed 2xx may hide a created issue that uses the media.
 function isDefiniteRejection(error: unknown): boolean {
   return (
     error instanceof GitHubApiError &&
@@ -117,13 +90,71 @@ function isDefiniteRejection(error: unknown): boolean {
   );
 }
 
-// One attempt: token, visibility, optional R2 upload, issue. Throws on any failure.
+async function putScreenshot(
+  env: Env,
+  report: FeedbackV2,
+  bytes: Uint8Array,
+  state: MediaState,
+): Promise<void> {
+  if (state.screenshot !== null || state.screenshotFailed) {
+    return;
+  }
+  const origin = mediaOrigin(env.SCREENSHOT_BASE_URL);
+  if (origin === null) {
+    state.screenshotFailed = true;
+    return;
+  }
+
+  const hex = randomHex16();
+  const key = `shots/${hex}.jpg`;
+  try {
+    await env.SHOTS.put(key, bytes, {
+      httpMetadata: { contentType: "image/jpeg" },
+      customMetadata: { appId: report.appId, reportId: report.reportId },
+    });
+    state.screenshot = { key, url: `${origin}/v2/s/${hex}.jpg` };
+  } catch {
+    // R2 is down. The text still matters more: file the issue without the image.
+    state.screenshotFailed = true;
+  }
+}
+
+async function putAudio(
+  env: Env,
+  report: FeedbackV2,
+  bytes: Uint8Array,
+  state: MediaState,
+): Promise<void> {
+  if (state.audio !== null || state.audioFailed) {
+    return;
+  }
+  const origin = mediaOrigin(env.SCREENSHOT_BASE_URL);
+  if (origin === null) {
+    state.audioFailed = true;
+    return;
+  }
+
+  const hex = randomHex16();
+  const key = `voice/${hex}.m4a`;
+  try {
+    await env.SHOTS.put(key, bytes, {
+      httpMetadata: { contentType: "audio/mp4" },
+      customMetadata: { appId: report.appId, reportId: report.reportId },
+    });
+    state.audio = { key, url: `${origin}/v2/a/${hex}.m4a` };
+  } catch {
+    state.audioFailed = true;
+  }
+}
+
+// One attempt: token, visibility, optional R2 uploads, issue. Throws on any failure.
 async function fileIssue(
   env: Env,
   target: Target,
-  report: FeedbackV1,
+  report: FeedbackV2,
+  media: Media,
   fetchImpl: typeof fetch,
-  shotState: ShotState,
+  state: MediaState,
 ): Promise<{ isPrivate: boolean; htmlUrl: string }> {
   const token = await getInstallationToken({
     appId: env.GITHUB_APP_ID,
@@ -134,67 +165,74 @@ async function fileIssue(
   });
   const { isPrivate } = await getRepoVisibility(token, target.owner, target.repo, fetchImpl);
 
-  if (
-    isPrivate &&
-    report.screenshot !== undefined &&
-    shotState.current === null &&
-    !shotState.failed
-  ) {
-    const hex = randomHex16();
-    const key = `shots/${hex}.jpg`;
-    const url = screenshotUrlFor(env.SCREENSHOT_BASE_URL, hex);
-    if (url === null) {
-      shotState.failed = true;
-    } else {
-      try {
-        await env.SHOTS.put(key, report.screenshot, {
-          httpMetadata: { contentType: "image/jpeg" },
-          customMetadata: { appId: report.appId, reportId: report.reportId },
-        });
-        shotState.current = { key, url };
-      } catch {
-        // R2 is down. The text still matters more: file the issue without the image.
-        shotState.failed = true;
-      }
+  // Public repositories drop all media. An audio-only report then has no body.
+  if (!isPrivate && report.message.length === 0) {
+    throw new PublicEmptyMessageError();
+  }
+
+  if (isPrivate) {
+    if (media.screenshot !== undefined) {
+      await putScreenshot(env, report, media.screenshot, state);
+    }
+    if (media.audio !== undefined) {
+      await putAudio(env, report, media.audio, state);
     }
   }
 
   const draft = formatIssue(report, {
     isPrivate,
-    screenshotUrl: isPrivate ? shotState.current?.url : undefined,
-    screenshotUnavailable: isPrivate && report.screenshot !== undefined && shotState.failed,
+    screenshotUrl: isPrivate ? state.screenshot?.url : undefined,
+    screenshotUnavailable: isPrivate && media.screenshot !== undefined && state.screenshotFailed,
+    audioUrl: isPrivate ? state.audio?.url : undefined,
+    audioUnavailable: isPrivate && media.audio !== undefined && state.audioFailed,
+    audioSeconds: media.audioSeconds,
   });
   const issue = await createIssue(token, target.owner, target.repo, draft, fetchImpl);
   return { isPrivate, htmlUrl: issue.htmlUrl };
 }
 
+async function deleteQuietly(env: Env, key: string): Promise<void> {
+  try {
+    await env.SHOTS.delete(key);
+  } catch {
+    // Best-effort cleanup: ignore delete failures.
+  }
+}
+
 // A revoked or stale cached token gets 401. Evict it and try once more without
-// uploading a second R2 object. Delete the object only when GitHub definitely
+// uploading a second R2 object. Delete the objects only when GitHub definitely
 // rejected the issue. The 180-day lifecycle rule covers the other cases.
 async function fileIssueWithRetry(
   env: Env,
   target: Target,
-  report: FeedbackV1,
+  report: FeedbackV2,
+  media: Media,
   fetchImpl: typeof fetch,
 ): Promise<{ isPrivate: boolean; htmlUrl: string }> {
-  const shotState: ShotState = { current: null, failed: false };
+  const state: MediaState = {
+    screenshot: null,
+    screenshotFailed: false,
+    audio: null,
+    audioFailed: false,
+  };
 
   try {
     try {
-      return await fileIssue(env, target, report, fetchImpl, shotState);
+      return await fileIssue(env, target, report, media, fetchImpl, state);
     } catch (error) {
       if (error instanceof GitHubApiError && error.status === 401) {
         evictInstallationToken(target.owner, target.repo);
-        return await fileIssue(env, target, report, fetchImpl, shotState);
+        return await fileIssue(env, target, report, media, fetchImpl, state);
       }
       throw error;
     }
   } catch (error) {
-    if (shotState.current !== null && isDefiniteRejection(error)) {
-      try {
-        await env.SHOTS.delete(shotState.current.key);
-      } catch {
-        // Best-effort cleanup: ignore delete failures.
+    if (isDefiniteRejection(error)) {
+      if (state.screenshot !== null) {
+        await deleteQuietly(env, state.screenshot.key);
+      }
+      if (state.audio !== null) {
+        await deleteQuietly(env, state.audio.key);
       }
     }
     throw error;
@@ -207,49 +245,44 @@ export async function handleFeedback(
   lookup: AppLookup = lookupApp,
   fetchImpl: typeof fetch = fetch,
 ): Promise<Response> {
-  const body = await readBody(request);
-  if (!body.ok) {
-    return errorJson(body.status, body.error, earlyCors(request));
+  // 1. The v2 endpoint takes multipart only.
+  if (!isMultipartContentType(request.headers.get("content-type"))) {
+    return errorJson(415, "unsupported_media_type", earlyCors(request));
   }
-  // Cheap pre-check before JSON.parse: a large body must at least name a screenshot.
-  if (body.byteLength > MAX_TEXT_BODY_BYTES && !body.text.includes('"screenshot"')) {
-    return errorJson(413, "payload_too_large", earlyCors(request));
+
+  // 2. Cap and parse the multipart body.
+  const parsed = await parseMultipart(request);
+  if (!parsed.ok) {
+    return errorJson(parsed.status, parsed.error, earlyCors(request));
   }
 
   let payload: unknown;
   try {
-    payload = JSON.parse(body.text);
+    payload = JSON.parse(parsed.value.reportText);
   } catch {
     return errorJson(400, "invalid_json", earlyCors(request));
   }
 
-  // The text part keeps the old 16384-byte cap. Subtract the raw screenshot
-  // string (each "/" may arrive escaped as "\/") and allow small JSON overhead.
-  if (body.byteLength > MAX_TEXT_BODY_BYTES) {
-    const raw =
-      typeof payload === "object" && payload !== null && !Array.isArray(payload)
-        ? (payload as Record<string, unknown>).screenshot
-        : undefined;
-    const rawBytes = typeof raw === "string" ? raw.length + countSlashes(raw) : 0;
-    if (body.byteLength - rawBytes > MAX_TEXT_BODY_BYTES + TEXT_PART_SLACK) {
-      return errorJson(413, "payload_too_large", earlyCors(request));
-    }
-  }
-
-  const result = parseFeedback(payload);
+  const result = parseReport(payload, { hasAudio: parsed.value.audio !== undefined });
   if (!result.ok) {
     return errorJson(400, result.error, earlyCors(request));
   }
 
-  const { appId, installId, reportId } = result.value;
+  const report = result.value;
+  const media: Media = {
+    screenshot: parsed.value.screenshot,
+    audio: parsed.value.audio,
+    audioSeconds: parsed.value.audioSeconds,
+  };
+  const { appId, installId, reportId } = report;
 
-  // 1. Kill switch: unknown or disabled app.
+  // 3. Kill switch: unknown or disabled app.
   const app = lookup(appId);
   if (app === undefined || !app.enabled) {
     return errorJson(403, "app_not_allowed");
   }
 
-  // 2. CORS: browsers must send an origin listed for this app.
+  // 4. CORS: browsers must send an origin listed for this app.
   const origin = request.headers.get("origin");
   if (!originAllowed(app.origins, origin)) {
     return errorJson(403, "origin_not_allowed");
@@ -262,7 +295,7 @@ export async function handleFeedback(
     return errorJson(500, "repo_not_configured", cors);
   }
 
-  // 3. Abuse limits: per install first, then per app.
+  // 5. Abuse limits: per install first, then per app.
   if (!(await checkLimits(env, appId, installId))) {
     return errorJson(429, "rate_limited", {
       ...cors,
@@ -270,33 +303,26 @@ export async function handleFeedback(
     });
   }
 
-  // 4. Create the issue. Any upstream failure returns 502, so the client
+  // 6. Create the issue. Any upstream failure returns 502, so the client
   // keeps its draft.
   try {
-    const issue = await fileIssueWithRetry(env, target, result.value, fetchImpl);
+    const issue = await fileIssueWithRetry(env, target, report, media, fetchImpl);
 
-    const payload: { ok: true; reportId: string; issueUrl?: string } = {
+    const responseBody: { ok: true; reportId: string; issueUrl?: string } = {
       ok: true,
       reportId,
     };
     // Public repos only: the issue URL is public content.
     if (!issue.isPrivate) {
-      payload.issueUrl = issue.htmlUrl;
+      responseBody.issueUrl = issue.htmlUrl;
     }
-    return json(201, payload, cors);
-  } catch {
+    return json(201, responseBody, cors);
+  } catch (error) {
+    if (error instanceof PublicEmptyMessageError) {
+      return errorJson(400, "invalid:message", cors);
+    }
     return errorJson(502, "upstream_failed", cors);
   }
-}
-
-function countSlashes(value: string): number {
-  let count = 0;
-  for (let i = 0; i < value.length; i += 1) {
-    if (value.charCodeAt(i) === 47) {
-      count += 1;
-    }
-  }
-  return count;
 }
 
 // `owner/repo` from apps.json. A malformed entry is a configuration bug.
@@ -323,6 +349,23 @@ export function handlePreflight(
   return preflightResponse(origin as string);
 }
 
+function objectHeaders(
+  contentType: string,
+  object: R2Object | R2ObjectBody,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    "content-type": contentType,
+    ...MEDIA_HEADERS,
+  };
+  if (typeof object.size === "number" && Number.isFinite(object.size)) {
+    headers["content-length"] = String(object.size);
+  }
+  if (typeof object.httpEtag === "string" && object.httpEtag.length > 0) {
+    headers.etag = object.httpEtag;
+  }
+  return headers;
+}
+
 async function handleScreenshot(method: "GET" | "HEAD", env: Env, key: string): Promise<Response> {
   let object: R2Object | R2ObjectBody | null;
   try {
@@ -335,26 +378,141 @@ async function handleScreenshot(method: "GET" | "HEAD", env: Env, key: string): 
     return errorJson(404, "not_found");
   }
 
-  const headers: Record<string, string> = {
-    "content-type": "image/jpeg",
-    "x-content-type-options": "nosniff",
-    "x-robots-tag": "noindex, nofollow",
-    "content-security-policy": "default-src 'none'; sandbox",
-    "referrer-policy": "no-referrer",
-    "cache-control": "private, max-age=86400",
-  };
-  if (typeof object.size === "number" && Number.isFinite(object.size)) {
-    headers["content-length"] = String(object.size);
-  }
-  if (typeof object.httpEtag === "string" && object.httpEtag.length > 0) {
-    headers.etag = object.httpEtag;
-  }
-
+  const headers = objectHeaders("image/jpeg", object);
   if (method === "HEAD" || !("body" in object)) {
     return new Response(null, { status: 200, headers });
   }
 
   return new Response((object as R2ObjectBody).body, { status: 200, headers });
+}
+
+type ByteRange = {
+  offset: number;
+  end: number;
+  length: number;
+};
+
+const DIGITS = /^\d+$/;
+
+// Single `bytes=` range only. A suffix range (`bytes=-N`) counts from the end.
+function parseRange(value: string, size: number): ByteRange | null {
+  if (!value.startsWith("bytes=")) {
+    return null;
+  }
+  const spec = value.slice("bytes=".length).trim();
+  if (spec.length === 0 || spec.includes(",")) {
+    return null;
+  }
+  const dash = spec.indexOf("-");
+  if (dash < 0) {
+    return null;
+  }
+  const startText = spec.slice(0, dash).trim();
+  const endText = spec.slice(dash + 1).trim();
+
+  if (size < 1) {
+    return null;
+  }
+
+  if (startText.length === 0) {
+    if (!DIGITS.test(endText)) {
+      return null;
+    }
+    const suffix = Number(endText);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) {
+      return null;
+    }
+    const length = Math.min(suffix, size);
+    return { offset: size - length, end: size - 1, length };
+  }
+
+  if (!DIGITS.test(startText)) {
+    return null;
+  }
+  const start = Number(startText);
+  if (!Number.isSafeInteger(start) || start >= size) {
+    return null;
+  }
+
+  if (endText.length === 0) {
+    return { offset: start, end: size - 1, length: size - start };
+  }
+
+  if (!DIGITS.test(endText)) {
+    return null;
+  }
+  const end = Number(endText);
+  if (!Number.isSafeInteger(end) || end < start) {
+    return null;
+  }
+  const capped = Math.min(end, size - 1);
+  return { offset: start, end: capped, length: capped - start + 1 };
+}
+
+async function handleAudio(
+  method: "GET" | "HEAD",
+  request: Request,
+  env: Env,
+  key: string,
+): Promise<Response> {
+  const rangeHeader = method === "GET" ? request.headers.get("range") : null;
+
+  if (rangeHeader === null) {
+    let object: R2Object | R2ObjectBody | null;
+    try {
+      object = method === "HEAD" ? await env.SHOTS.head(key) : await env.SHOTS.get(key);
+    } catch {
+      return errorJson(502, "upstream_failed");
+    }
+    if (object === null) {
+      return errorJson(404, "not_found");
+    }
+    const headers = { ...objectHeaders("audio/mp4", object), "accept-ranges": "bytes" };
+    if (method === "HEAD" || !("body" in object)) {
+      return new Response(null, { status: 200, headers });
+    }
+    return new Response((object as R2ObjectBody).body, { status: 200, headers });
+  }
+
+  let head: R2Object | null;
+  try {
+    head = await env.SHOTS.head(key);
+  } catch {
+    return errorJson(502, "upstream_failed");
+  }
+  if (head === null) {
+    return errorJson(404, "not_found");
+  }
+
+  const size = head.size;
+  const range = parseRange(rangeHeader, size);
+  if (range === null) {
+    return errorJson(416, "range_not_satisfiable", {
+      ...MEDIA_HEADERS,
+      "accept-ranges": "bytes",
+      "content-range": `bytes */${size}`,
+    });
+  }
+
+  let object: R2ObjectBody | null;
+  try {
+    object = await env.SHOTS.get(key, {
+      range: { offset: range.offset, length: range.length },
+    });
+  } catch {
+    return errorJson(502, "upstream_failed");
+  }
+  if (object === null) {
+    return errorJson(404, "not_found");
+  }
+
+  const headers = {
+    ...objectHeaders("audio/mp4", object),
+    "accept-ranges": "bytes",
+    "content-length": String(range.length),
+    "content-range": `bytes ${range.offset}-${range.end}/${size}`,
+  };
+  return new Response(object.body, { status: 206, headers });
 }
 
 export default {
@@ -373,7 +531,19 @@ export default {
       return handleScreenshot(request.method, env, `shots/${hex}.jpg`);
     }
 
-    if (pathname !== "/v1/feedback") {
+    const audioMatch = AUDIO_PATH.exec(pathname);
+    if (audioMatch !== null) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorJson(405, "method_not_allowed", { allow: IMAGE_ALLOW });
+      }
+      const hex = audioMatch[1];
+      if (hex === undefined) {
+        return errorJson(404, "not_found");
+      }
+      return handleAudio(request.method, request, env, `voice/${hex}.m4a`);
+    }
+
+    if (pathname !== "/v2/feedback") {
       return errorJson(404, "not_found");
     }
 

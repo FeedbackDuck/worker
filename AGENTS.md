@@ -15,5 +15,5 @@ A zero-dependency TypeScript Cloudflare Worker for in-app feedback reports.
 - Keep zero runtime dependencies in `src/`.
 - Never commit `apps.json`, `.dev.vars`, or private key `.pem` files.
 - Never log request bodies, headers, IP addresses, or secrets.
-- Keep the v1 request/response contract and the `<!-- feedback-relay report:<id> v1 -->` issue marker unchanged.
+- Keep the v2 request/response contract and the `<!-- feedback-relay report:<id> v1 -->` issue marker unchanged.
 - Run `./scripts/verify.sh` before every commit.

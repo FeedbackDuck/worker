@@ -1,10 +1,10 @@
-import type { FeedbackV1 } from "../src/contract";
+import type { FeedbackV2 } from "../src/contract";
 
 export const validReportId = "3f1a9c2e-7b4d-4e6a-9c1b-2d8f0a5b7c11";
 export const validInstallId = "AbCdEfGh0123456789_-";
 
-export const validBody: FeedbackV1 = {
-  v: 1,
+export const validBody: FeedbackV2 = {
+  v: 2,
   appId: "my-app-ios",
   reportId: validReportId,
   installId: validInstallId,
@@ -31,7 +31,7 @@ export type DraftBody = {
   title?: unknown;
   message?: unknown;
   email?: unknown;
-  screenshot?: unknown;
+  dictated?: unknown;
   diagnostics?: {
     platform?: unknown;
     osVersion?: unknown;

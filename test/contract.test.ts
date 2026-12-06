@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseFeedback, SCREENSHOT_MAX_BYTES } from "../src/contract";
+import { parseReport } from "../src/contract";
 import {
   base,
   type DraftBody,
@@ -9,19 +9,22 @@ import {
   withDiagnostics,
   withField,
 } from "./fixtures";
-import { buildTinyJpeg, encodeBase64 } from "./helpers/jpeg";
 
-function expectError(body: unknown): string {
-  const result = parseFeedback(body);
+function expectError(body: unknown, hasAudio = false): string {
+  const result = parseReport(body, { hasAudio });
   if (result.ok) {
     throw new Error("expected a validation error");
   }
   return result.error;
 }
 
-describe("parseFeedback accepts valid bodies", () => {
+function accept(body: unknown, hasAudio = false): boolean {
+  return parseReport(body, { hasAudio }).ok;
+}
+
+describe("parseReport accepts valid reports", () => {
   it("accepts the full contract example", () => {
-    const result = parseFeedback(base());
+    const result = parseReport(base(), { hasAudio: false });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value.appId).toBe("my-app-ios");
@@ -29,13 +32,14 @@ describe("parseFeedback accepts valid bodies", () => {
       expect(result.value.installId).toBe(validInstallId);
       expect(result.value.title).toBe("Crash on open");
       expect(result.value.email).toBe("user@example.com");
+      expect(result.value.dictated).toBeUndefined();
     }
   });
 
   it("accepts a body without optional title and email", () => {
     const body = omit("title");
     delete body.email;
-    const result = parseFeedback(body);
+    const result = parseReport(body, { hasAudio: false });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value.title).toBeUndefined();
@@ -45,60 +49,57 @@ describe("parseFeedback accepts valid bodies", () => {
 
   it("accepts every allowed type", () => {
     for (const type of ["bug", "idea", "other"]) {
-      expect(parseFeedback(withField("type", type)).ok).toBe(true);
+      expect(accept(withField("type", type))).toBe(true);
     }
   });
 
   it("accepts every allowed platform", () => {
     for (const platform of ["ios", "android", "web", "macos", "windows", "linux", "cli"]) {
-      expect(parseFeedback(withDiagnostics({ platform })).ok).toBe(true);
+      expect(accept(withDiagnostics({ platform }))).toBe(true);
     }
   });
 
   it("trims the message", () => {
-    const result = parseFeedback(withField("message", "  hello  "));
+    const result = parseReport(withField("message", "  hello  "), { hasAudio: false });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value.message).toBe("hello");
     }
   });
 
-  it("accepts a valid JPEG screenshot and returns decoded bytes", () => {
-    const jpeg = buildTinyJpeg({ width: 320, height: 240 });
-    const result = parseFeedback(withField("screenshot", encodeBase64(jpeg)));
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.value.screenshot).toBeInstanceOf(Uint8Array);
-      expect(result.value.screenshot).toEqual(jpeg);
-    }
+  it("accepts an empty message only when audio is present", () => {
+    expect(accept(withField("message", ""), true)).toBe(true);
+    expect(expectError(withField("message", ""), false)).toBe("invalid:message");
+    expect(expectError(withField("message", "   "), false)).toBe("invalid:message");
   });
 
-  it("accepts a JPEG screenshot at the exact 460800 decoded byte limit", () => {
-    const maxJpeg = buildTinyJpeg({ width: 100, height: 100, targetBytes: SCREENSHOT_MAX_BYTES });
-    expect(maxJpeg.byteLength).toBe(SCREENSHOT_MAX_BYTES);
-    const result = parseFeedback(withField("screenshot", encodeBase64(maxJpeg)));
+  it("keeps a dictated flag when it is a boolean", () => {
+    const result = parseReport(withField("dictated", true), { hasAudio: false });
     expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.dictated).toBe(true);
+    }
   });
 
   it("accepts boundary lengths", () => {
     const email = `${"a".repeat(249)}@a.co`;
     expect(email.length).toBe(254);
-    expect(parseFeedback(withField("appId", "a".repeat(64))).ok).toBe(true);
-    expect(parseFeedback(withField("installId", "a".repeat(16))).ok).toBe(true);
-    expect(parseFeedback(withField("installId", "a".repeat(64))).ok).toBe(true);
-    expect(parseFeedback(withField("title", "t".repeat(120))).ok).toBe(true);
-    expect(parseFeedback(withField("message", "m".repeat(5000))).ok).toBe(true);
-    expect(parseFeedback(withField("email", email)).ok).toBe(true);
-    expect(
-      parseFeedback(withDiagnostics({ osVersion: "1".repeat(32), locale: "l".repeat(35) })).ok,
-    ).toBe(true);
+    expect(accept(withField("appId", "a".repeat(64)))).toBe(true);
+    expect(accept(withField("installId", "a".repeat(16)))).toBe(true);
+    expect(accept(withField("installId", "a".repeat(64)))).toBe(true);
+    expect(accept(withField("title", "t".repeat(120)))).toBe(true);
+    expect(accept(withField("message", "m".repeat(5000)))).toBe(true);
+    expect(accept(withField("email", email))).toBe(true);
+    expect(accept(withDiagnostics({ osVersion: "1".repeat(32), locale: "l".repeat(35) }))).toBe(
+      true,
+    );
   });
 });
 
-describe("parseFeedback rejects bad shapes", () => {
+describe("parseReport rejects bad shapes", () => {
   it("rejects null, arrays, strings, numbers, and booleans", () => {
     for (const value of [null, [], "text", 12, true]) {
-      expect(parseFeedback(value).ok).toBe(false);
+      expect(parseReport(value, { hasAudio: false }).ok).toBe(false);
     }
   });
 
@@ -108,6 +109,10 @@ describe("parseFeedback rejects bad shapes", () => {
 
   it("rejects an unknown top-level key", () => {
     expect(expectError({ ...base(), extra: 1 })).toBe("unknown_key:extra");
+  });
+
+  it("rejects the removed screenshot key", () => {
+    expect(expectError({ ...base(), screenshot: "AAAA" })).toBe("unknown_key:screenshot");
   });
 
   it("rejects an unknown nested diagnostics key", () => {
@@ -120,9 +125,9 @@ describe("parseFeedback rejects bad shapes", () => {
 
   it("rejects a __proto__ key from parsed JSON", () => {
     const body = JSON.parse(
-      '{"v":1,"appId":"a","reportId":"x","installId":"y","type":"bug","message":"m","diagnostics":{},"__proto__":{"polluted":true}}',
+      '{"v":2,"appId":"a","reportId":"x","installId":"y","type":"bug","message":"m","diagnostics":{},"__proto__":{"polluted":true}}',
     );
-    expect(parseFeedback(body).ok).toBe(false);
+    expect(parseReport(body, { hasAudio: false }).ok).toBe(false);
   });
 });
 
@@ -130,8 +135,8 @@ type Row = [string, unknown];
 
 const invalidBodies: Row[] = [
   ["missing v", omit("v")],
-  ["v is 2", withField("v", 2)],
-  ["v is a string", withField("v", "1")],
+  ["v is 1", withField("v", 1)],
+  ["v is a string", withField("v", "2")],
   ["missing appId", omit("appId")],
   ["empty appId", withField("appId", "")],
   ["uppercase appId", withField("appId", "MyApp")],
@@ -155,10 +160,11 @@ const invalidBodies: Row[] = [
   ["title as a number", withField("title", 12)],
   ["null title", withField("title", null)],
   ["missing message", omit("message")],
-  ["empty message", withField("message", "")],
-  ["whitespace message", withField("message", "   ")],
+  ["whitespace message without audio", withField("message", "   ")],
   ["message longer than 5000", withField("message", "m".repeat(5001))],
   ["message as a number", withField("message", 42)],
+  ["dictated as a string", withField("dictated", "yes")],
+  ["dictated as a number", withField("dictated", 1)],
   ["email without at sign", withField("email", "nope.example.com")],
   ["email without domain dot", withField("email", "a@b")],
   ["email with two at signs", withField("email", "a@@b.com")],
@@ -185,59 +191,17 @@ const invalidBodies: Row[] = [
   ["build longer than 32", withDiagnostics({ build: "1".repeat(33) })],
   ["empty locale", withDiagnostics({ locale: "" })],
   ["locale longer than 35", withDiagnostics({ locale: "l".repeat(36) })],
-  ["screenshot as a number", withField("screenshot", 123)],
-  ["screenshot as null", withField("screenshot", null)],
-  ["empty screenshot", withField("screenshot", "")],
-  ["screenshot bad base64 chars", withField("screenshot", "!!!!")],
-  ["screenshot url-safe base64", withField("screenshot", "AA-_")],
-  [
-    "screenshot whitespace in base64",
-    withField(
-      "screenshot",
-      `${encodeBase64(buildTinyJpeg()).slice(0, 8)} ${encodeBase64(buildTinyJpeg()).slice(8)}`,
-    ),
-  ],
-  [
-    "screenshot base64 length not multiple of 4",
-    withField("screenshot", encodeBase64(buildTinyJpeg()).slice(0, -1)),
-  ],
-  [
-    "screenshot not a JPEG",
-    withField("screenshot", encodeBase64(new TextEncoder().encode("not-a-jpeg"))),
-  ],
-  [
-    "screenshot missing FF D9 end marker",
-    withField("screenshot", encodeBase64(buildTinyJpeg().slice(0, -2))),
-  ],
-  [
-    "screenshot with 0 px width",
-    withField("screenshot", encodeBase64(buildTinyJpeg({ width: 0, height: 100 }))),
-  ],
-  [
-    "screenshot with 2049 px height",
-    withField("screenshot", encodeBase64(buildTinyJpeg({ width: 100, height: 2049 }))),
-  ],
-  [
-    "screenshot over 460800 decoded bytes",
-    withField(
-      "screenshot",
-      encodeBase64(
-        buildTinyJpeg({ width: 100, height: 100, targetBytes: SCREENSHOT_MAX_BYTES + 1 }),
-      ),
-    ),
-  ],
 ];
 
-describe("parseFeedback rejects each invalid field", () => {
+describe("parseReport rejects each invalid field", () => {
   it.each(invalidBodies)("rejects %s", (_name, body) => {
-    expect(parseFeedback(body).ok).toBe(false);
+    expect(parseReport(body, { hasAudio: false }).ok).toBe(false);
   });
 
   it("returns a field error for a missing required field", () => {
     expect(expectError(omit("message"))).toBe("invalid:message");
     expect(expectError(omit("v"))).toBe("missing:v");
     expect(expectError(omit("appId"))).toBe("invalid:appId");
-    expect(expectError(withField("screenshot", "not-base64!"))).toBe("invalid:screenshot");
   });
 
   it("returns the field error that failed first", () => {
@@ -246,12 +210,12 @@ describe("parseFeedback rejects each invalid field", () => {
   });
 });
 
-describe("parseFeedback counts code points", () => {
+describe("parseReport counts code points", () => {
   it("accepts 2600 emoji, which is under the 5000 code point cap", () => {
-    expect(parseFeedback(withField("message", "\u{1F600}".repeat(2600))).ok).toBe(true);
+    expect(accept(withField("message", "\u{1F600}".repeat(2600)))).toBe(true);
   });
 
   it("rejects 5001 emoji", () => {
-    expect(parseFeedback(withField("message", "\u{1F600}".repeat(5001))).ok).toBe(false);
+    expect(accept(withField("message", "\u{1F600}".repeat(5001)))).toBe(false);
   });
 });

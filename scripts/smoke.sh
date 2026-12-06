@@ -4,27 +4,32 @@ set -euo pipefail
 # Post one sample report to the feedback endpoint.
 # Usage:
 #   ./scripts/smoke.sh --local
-#   ENDPOINT=https://feedback.example.com/v1/feedback APP_ID=my-app-ios ./scripts/smoke.sh
+#   ENDPOINT=https://feedback.example.com/v2/feedback APP_ID=my-app-ios ./scripts/smoke.sh
+# Add SHOT=/path/shot.jpg or AUDIO=/path/note.m4a to test the binary parts.
 
-ENDPOINT="${ENDPOINT:-http://localhost:8787/v1/feedback}"
+ENDPOINT="${ENDPOINT:-http://localhost:8787/v2/feedback}"
 APP_ID="${APP_ID:-my-app-ios}"
 
 if [ "${1:-}" = "--local" ]; then
-  ENDPOINT="http://localhost:8787/v1/feedback"
+  ENDPOINT="http://localhost:8787/v2/feedback"
 fi
 
 report_id=$(uuidgen | tr 'A-Z' 'a-z')
 install_id=$(openssl rand -base64 16 | tr '+/' '-_' | tr -d '=')
 
-payload=$(
-  cat <<JSON
+report_file=$(mktemp)
+body_file=$(mktemp)
+trap 'rm -f "$report_file" "$body_file"' EXIT
+
+cat > "$report_file" <<JSON
 {
-  "v": 1,
+  "v": 2,
   "appId": "${APP_ID}",
   "reportId": "${report_id}",
   "installId": "${install_id}",
   "type": "bug",
   "message": "Smoke test from scripts/smoke.sh",
+  "dictated": false,
   "diagnostics": {
     "platform": "cli",
     "osVersion": "$(uname -s) $(uname -r)",
@@ -34,14 +39,17 @@ payload=$(
   }
 }
 JSON
-)
 
-body_file=$(mktemp)
-trap 'rm -f "$body_file"' EXIT
+parts=(-F "report=<${report_file};type=application/json")
+if [ -n "${SHOT:-}" ]; then
+  parts+=(-F "screenshot=@${SHOT};type=image/jpeg")
+fi
+if [ -n "${AUDIO:-}" ]; then
+  parts+=(-F "audio=@${AUDIO};type=audio/mp4")
+fi
 
 if ! status=$(curl -sS -o "$body_file" -w '%{http_code}' \
-  -H 'content-type: application/json' \
-  --data-binary "$payload" \
+  "${parts[@]}" \
   "$ENDPOINT"); then
   echo "smoke failed: curl could not reach ${ENDPOINT}" >&2
   exit 1

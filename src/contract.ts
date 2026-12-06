@@ -1,6 +1,6 @@
 import { parseJpegDimensions } from "./screenshot/jpeg";
 
-// Hand-written validation for the v1 feedback request body.
+// Hand-written validation for the v2 `report` part of the multipart request.
 // No runtime dependencies. Unknown keys are rejected on purpose.
 
 export type FeedbackType = "bug" | "idea" | "other";
@@ -15,8 +15,8 @@ export type Diagnostics = {
   locale: string;
 };
 
-export type FeedbackV1 = {
-  v: 1;
+export type FeedbackV2 = {
+  v: 2;
   appId: string;
   reportId: string;
   installId: string;
@@ -24,11 +24,16 @@ export type FeedbackV1 = {
   title?: string;
   message: string;
   email?: string;
-  screenshot?: Uint8Array;
+  dictated?: boolean;
   diagnostics: Diagnostics;
 };
 
-export type ParseResult = { ok: true; value: FeedbackV1 } | { ok: false; error: string };
+export type ReportOptions = {
+  // An empty message is valid only when the request carries an audio part.
+  hasAudio: boolean;
+};
+
+export type ParseResult = { ok: true; value: FeedbackV2 } | { ok: false; error: string };
 
 const APP_ID_MAX = 64;
 const TITLE_MAX = 120;
@@ -37,8 +42,6 @@ const EMAIL_MAX = 254;
 const PLATFORM_FIELD_MAX = 32;
 const LOCALE_MAX = 35;
 export const SCREENSHOT_MAX_BYTES = 460800;
-const SCREENSHOT_MAX_BASE64_CHARS = (SCREENSHOT_MAX_BYTES / 3) * 4;
-const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 
 export const APP_ID_PATTERN = /^[a-z0-9-]+$/;
 export const REPORT_ID_PATTERN =
@@ -50,6 +53,15 @@ export const EMAIL_PATTERN = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 // Count code points, not UTF-16 units, so limits match JSON Schema.
 export function charCount(value: string): number {
   return [...value].length;
+}
+
+// Raw JPEG bytes from the screenshot part. Same checks as v1.
+export function isScreenshotBytes(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 1 &&
+    bytes.byteLength <= SCREENSHOT_MAX_BYTES &&
+    parseJpegDimensions(bytes) !== null
+  );
 }
 
 const TYPES: readonly string[] = ["bug", "idea", "other"];
@@ -64,7 +76,7 @@ const BODY_KEYS = [
   "title",
   "message",
   "email",
-  "screenshot",
+  "dictated",
   "diagnostics",
 ] as const;
 
@@ -90,41 +102,6 @@ function hasUnknownKey(value: Record<string, unknown>, allowed: readonly string[
 // A required, non-empty string with a character cap.
 function isRequiredString(value: unknown, max: number): value is string {
   return isString(value) && value.length > 0 && charCount(value) <= max;
-}
-
-function parseScreenshot(value: unknown): Uint8Array | null {
-  if (!isString(value)) {
-    return null;
-  }
-  if (
-    value.length === 0 ||
-    value.length > SCREENSHOT_MAX_BASE64_CHARS ||
-    value.length % 4 !== 0 ||
-    !BASE64_PATTERN.test(value)
-  ) {
-    return null;
-  }
-
-  let binary: string;
-  try {
-    binary = atob(value);
-  } catch {
-    return null;
-  }
-
-  if (binary.length < 1 || binary.length > SCREENSHOT_MAX_BYTES) {
-    return null;
-  }
-
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-
-  if (parseJpegDimensions(bytes) === null) {
-    return null;
-  }
-  return bytes;
 }
 
 function parseDiagnostics(
@@ -169,7 +146,7 @@ function parseDiagnostics(
   };
 }
 
-export function parseFeedback(body: unknown): ParseResult {
+export function parseReport(body: unknown, options: ReportOptions): ParseResult {
   if (!isRecord(body)) {
     return { ok: false, error: "invalid:body" };
   }
@@ -182,11 +159,11 @@ export function parseFeedback(body: unknown): ParseResult {
   if (!("v" in body)) {
     return { ok: false, error: "missing:v" };
   }
-  if (body.v !== 1) {
+  if (body.v !== 2) {
     return { ok: false, error: "invalid:v" };
   }
 
-  const { appId, reportId, installId, type, title, message, email, screenshot } = body;
+  const { appId, reportId, installId, type, title, message, email, dictated } = body;
 
   if (!isString(appId) || appId.length > APP_ID_MAX || !APP_ID_PATTERN.test(appId)) {
     return { ok: false, error: "invalid:appId" };
@@ -216,7 +193,10 @@ export function parseFeedback(body: unknown): ParseResult {
     return { ok: false, error: "invalid:message" };
   }
   const cleanMessage = message.trim();
-  if (cleanMessage.length < 1 || charCount(cleanMessage) > MESSAGE_MAX) {
+  if (charCount(cleanMessage) > MESSAGE_MAX) {
+    return { ok: false, error: "invalid:message" };
+  }
+  if (cleanMessage.length < 1 && !options.hasAudio) {
     return { ok: false, error: "invalid:message" };
   }
 
@@ -226,21 +206,17 @@ export function parseFeedback(body: unknown): ParseResult {
     }
   }
 
+  if (dictated !== undefined && typeof dictated !== "boolean") {
+    return { ok: false, error: "invalid:dictated" };
+  }
+
   const diagnostics = parseDiagnostics(body.diagnostics);
   if (!diagnostics.ok) {
     return diagnostics;
   }
 
-  let screenshotBytes: Uint8Array | undefined;
-  if (screenshot !== undefined) {
-    screenshotBytes = parseScreenshot(screenshot) ?? undefined;
-    if (screenshotBytes === undefined) {
-      return { ok: false, error: "invalid:screenshot" };
-    }
-  }
-
-  const value: FeedbackV1 = {
-    v: 1,
+  const value: FeedbackV2 = {
+    v: 2,
     appId,
     reportId,
     installId,
@@ -254,8 +230,8 @@ export function parseFeedback(body: unknown): ParseResult {
   if (email !== undefined) {
     value.email = email;
   }
-  if (screenshotBytes !== undefined) {
-    value.screenshot = screenshotBytes;
+  if (dictated !== undefined) {
+    value.dictated = dictated;
   }
 
   return { ok: true, value };

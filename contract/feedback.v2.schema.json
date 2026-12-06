@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://feedbackduck.eslamx.com/contract/feedback.v1.schema.json",
-  "title": "Feedback Duck request v1",
-  "description": "Request body for POST /v1/feedback. This schema mirrors src/contract.ts. The server rejects unknown keys at the top level and in diagnostics. The server trims message before it checks the 1 to 5000 character limit, so leading and trailing whitespace does not count.",
+  "$id": "https://feedbackduck.eslamx.com/contract/feedback.v2.schema.json",
+  "title": "Feedback Duck report part v2",
+  "description": "JSON object in the `report` part of POST /v2/feedback. The multipart request also carries an optional `screenshot` JPEG part and an optional `audio` M4A part. This schema mirrors src/contract.ts. The server rejects unknown keys at the top level and in diagnostics. The server trims message before it checks the 0 to 5000 character limit. An empty message is valid only when the request also carries an audio part.",
   "type": "object",
   "additionalProperties": false,
   "required": ["v", "appId", "reportId", "installId", "type", "message", "diagnostics"],
   "properties": {
     "v": {
-      "const": 1,
-      "description": "Contract version. Must be 1."
+      "const": 2,
+      "description": "Contract version. Must be 2."
     },
     "appId": {
       "type": "string",
@@ -41,9 +41,9 @@
     },
     "message": {
       "type": "string",
-      "minLength": 1,
+      "minLength": 0,
       "maxLength": 5000,
-      "description": "Required. The server trims the value first and then checks the 1 to 5000 character limit."
+      "description": "The server trims the value first and then checks the 0 to 5000 character limit. An empty value is valid only when an `audio` part is present."
     },
     "email": {
       "type": "string",
@@ -51,12 +51,9 @@
       "pattern": "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$",
       "description": "Optional contact address. The server keeps it only for private repos."
     },
-    "screenshot": {
-      "type": "string",
-      "contentEncoding": "base64",
-      "contentMediaType": "image/jpeg",
-      "maxLength": 614400,
-      "description": "Optional JPEG screenshot in standard base64 (max 460800 decoded bytes, 1 to 2048 px per side). Kept only for private repos."
+    "dictated": {
+      "type": "boolean",
+      "description": "Optional. True when the message came from on-device dictation."
     },
     "diagnostics": {
       "type": "object",

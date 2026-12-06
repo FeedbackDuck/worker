@@ -1,19 +1,47 @@
 import { describe, expect, it } from "vitest";
-import type { FeedbackV1 } from "../../src/contract";
-import { BODY_MAX, formatIssue, TITLE_MAX } from "../../src/issue/format";
+import type { FeedbackV2 } from "../../src/contract";
+import {
+  audioExpiryDate,
+  BODY_MAX,
+  formatIssue,
+  TITLE_MAX,
+  voiceDurationLabel,
+} from "../../src/issue/format";
 import { validBody, validInstallId } from "../fixtures";
 
 const ZWJ = "\u200d";
+const SHOT_URL = "https://feedback.example.com/v2/s/0123456789abcdef0123456789abcdef.jpg";
+const AUDIO_URL = "https://feedback.example.com/v2/a/0123456789abcdef0123456789abcdef.m4a";
+const NOW = new Date("2026-12-06T12:00:00Z");
 
-function report(patch: Partial<FeedbackV1> = {}): FeedbackV1 {
+function report(patch: Partial<FeedbackV2> = {}): FeedbackV2 {
   return { ...structuredClone(validBody), ...patch };
 }
 
-function withoutTitle(patch: Partial<FeedbackV1> = {}): FeedbackV1 {
+function withoutTitle(patch: Partial<FeedbackV2> = {}): FeedbackV2 {
   const value = report(patch);
   delete value.title;
   return value;
 }
+
+function audioOnly(patch: Partial<FeedbackV2> = {}): FeedbackV2 {
+  return withoutTitle({ message: "", ...patch });
+}
+
+describe("voiceDurationLabel", () => {
+  it("rounds up to whole seconds and formats M:SS", () => {
+    expect(voiceDurationLabel(0.2)).toBe("0:01");
+    expect(voiceDurationLabel(10)).toBe("0:10");
+    expect(voiceDurationLabel(65.2)).toBe("1:06");
+    expect(voiceDurationLabel(125)).toBe("2:05");
+  });
+});
+
+describe("audioExpiryDate", () => {
+  it("adds 180 days in UTC", () => {
+    expect(audioExpiryDate(NOW)).toBe("2027-06-04");
+  });
+});
 
 describe("formatIssue title", () => {
   it("uses the sanitized report title when present", () => {
@@ -37,6 +65,11 @@ describe("formatIssue title", () => {
   it("names the type Other when the type is other", () => {
     const draft = formatIssue(withoutTitle({ type: "other" }), { isPrivate: true });
     expect(draft.title.startsWith("Other: ")).toBe(true);
+  });
+
+  it("uses the voice note duration for an audio-only report", () => {
+    const draft = formatIssue(audioOnly({ type: "bug" }), { isPrivate: true, audioSeconds: 65.2 });
+    expect(draft.title).toBe("Bug: Voice note (1:06)");
   });
 
   it("cuts a long message summary at 80 chars with an ellipsis", () => {
@@ -92,6 +125,14 @@ describe("formatIssue body", () => {
     const draft = formatIssue(report(), { isPrivate: true });
     const firstLine = draft.body.split("\n")[0];
     expect(firstLine).toBe(`<!-- feedback-relay report:${validBody.reportId} v1 -->`);
+  });
+
+  it("adds the dictated marker only when the report is dictated", () => {
+    const plain = formatIssue(report(), { isPrivate: true });
+    expect(plain.body).not.toContain("<!-- feedback-duck dictated -->");
+
+    const dictated = formatIssue(report({ dictated: true }), { isPrivate: true });
+    expect(dictated.body).toContain("<!-- feedback-duck dictated -->");
   });
 
   it("contains the message, a table, and the contact line for a private repo", () => {
@@ -164,15 +205,14 @@ describe("formatIssue body", () => {
     expect(draft.title).not.toMatch(/[\uD800-\uDBFF]\u2026/);
   });
 
-  it("renders the server screenshot after the message and before the table while keeping user markdown neutralized", () => {
-    const shotUrl = "https://feedback.example.com/v1/s/0123456789abcdef0123456789abcdef.jpg";
+  it("renders the server screenshot after the message and before the table", () => {
     const draft = formatIssue(
       report({ message: "Look at ![x](http://evil.example/track.png) here" }),
-      { isPrivate: true, screenshotUrl: shotUrl },
+      { isPrivate: true, screenshotUrl: SHOT_URL },
     );
 
     expect(draft.body).toContain("`![x](http://evil.example/track.png)`");
-    expect(draft.body).toContain(`\n\n**Screenshot**\n\n![Screenshot](${shotUrl})\n\n---\n\n|`);
+    expect(draft.body).toContain(`\n\n**Screenshot**\n\n![Screenshot](${SHOT_URL})\n\n---\n\n|`);
 
     const msgIdx = draft.body.indexOf("`![x](http://evil.example/track.png)`");
     const shotIdx = draft.body.indexOf("**Screenshot**");
@@ -186,5 +226,47 @@ describe("formatIssue body", () => {
     const draft = formatIssue(report(), { isPrivate: true });
     expect(draft.body).not.toContain("**Screenshot**");
     expect(draft.body).not.toContain("![Screenshot]");
+  });
+
+  it("adds the voice note line after the message", () => {
+    const draft = formatIssue(report(), {
+      isPrivate: true,
+      audioUrl: AUDIO_URL,
+      audioSeconds: 65.2,
+      now: NOW,
+    });
+
+    expect(draft.body).toContain(
+      `\u{1F399} [Voice note (1:06)](${AUDIO_URL}) \u2014 expires 2027-06-04`,
+    );
+    const msgIdx = draft.body.indexOf("The app closes");
+    const audioIdx = draft.body.indexOf("Voice note (1:06)");
+    const ruleIdx = draft.body.indexOf("\n---\n");
+    expect(audioIdx).toBeGreaterThan(msgIdx);
+    expect(ruleIdx).toBeGreaterThan(audioIdx);
+  });
+
+  it("omits the message section for an audio-only report", () => {
+    const draft = formatIssue(audioOnly(), {
+      isPrivate: true,
+      audioUrl: AUDIO_URL,
+      audioSeconds: 3,
+      now: NOW,
+    });
+
+    expect(draft.body).not.toContain("The app closes");
+    expect(draft.body).toContain("Voice note (0:03)");
+    expect(draft.body.indexOf("Voice note")).toBeLessThan(draft.body.indexOf("\n---\n"));
+  });
+
+  it("adds a short note when the voice note could not be stored", () => {
+    const draft = formatIssue(audioOnly(), {
+      isPrivate: true,
+      audioUnavailable: true,
+      audioSeconds: 3,
+    });
+
+    expect(draft.body).toContain("_The app sent a voice note, but it could not be stored._");
+    expect(draft.body).not.toContain("\u{1F399}");
   });
 });

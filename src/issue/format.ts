@@ -1,13 +1,15 @@
 // Build the GitHub issue title, labels, and body from a validated report.
 // installId never leaves this module: it is a rate-limit key only.
 
-import type { FeedbackType, FeedbackV1 } from "../contract";
+import type { FeedbackType, FeedbackV2 } from "../contract";
 import { sanitizeMarkdown, sanitizeTitle } from "./sanitize";
 
 export const TITLE_MAX = 120;
 export const MESSAGE_TITLE_MAX = 80;
 export const BODY_MAX = 65000;
+export const AUDIO_EXPIRY_DAYS = 180;
 
+const DAY_MS = 86400000;
 const ELLIPSIS = "\u2026";
 
 const TYPE_LABEL: Record<FeedbackType, string> = {
@@ -26,6 +28,16 @@ export type IssueDraft = {
   title: string;
   body: string;
   labels: string[];
+};
+
+export type IssueOptions = {
+  isPrivate: boolean;
+  screenshotUrl?: string | undefined;
+  screenshotUnavailable?: boolean | undefined;
+  audioUrl?: string | undefined;
+  audioUnavailable?: boolean | undefined;
+  audioSeconds?: number | undefined;
+  now?: Date | undefined;
 };
 
 // Cut by code points, so no surrogate pair is split.
@@ -51,12 +63,33 @@ function firstNonEmptyLine(text: string): string {
   return text.trim();
 }
 
-function titleFor(report: FeedbackV1): string {
+// Whole seconds, rounded up. 65.2 seconds becomes 1:06.
+export function voiceDurationLabel(seconds: number): string {
+  const total = Math.max(1, Math.ceil(seconds));
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+// UTC calendar date 180 days after now.
+export function audioExpiryDate(now: Date): string {
+  return new Date(now.getTime() + AUDIO_EXPIRY_DAYS * DAY_MS).toISOString().slice(0, 10);
+}
+
+function titleFor(report: FeedbackV2, audioSeconds: number | undefined): string {
   if (report.title !== undefined) {
     const fromTitle = cut(singleLine(sanitizeTitle(report.title)), TITLE_MAX);
     if (fromTitle.length > 0) {
       return fromTitle;
     }
+  }
+
+  if (report.message.length === 0) {
+    const label =
+      audioSeconds === undefined
+        ? "Voice note"
+        : `Voice note (${voiceDurationLabel(audioSeconds)})`;
+    return cut(`${TYPE_NAME[report.type]}: ${label}`, TITLE_MAX);
   }
 
   const summary = cut(
@@ -73,11 +106,11 @@ function cell(text: string): string {
     .replace(/\|/g, "\\|");
 }
 
-function labelsFor(report: FeedbackV1): string[] {
+function labelsFor(report: FeedbackV2): string[] {
   return [TYPE_LABEL[report.type], "from-app", `platform:${report.diagnostics.platform}`];
 }
 
-function tableFor(report: FeedbackV1): string {
+function tableFor(report: FeedbackV2): string {
   const { platform, osVersion, appVersion, build, locale } = report.diagnostics;
   return [
     "| Platform | OS | App | Build | Locale |",
@@ -86,37 +119,61 @@ function tableFor(report: FeedbackV1): string {
   ].join("\n");
 }
 
-export function formatIssue(
-  report: FeedbackV1,
-  opts: {
-    isPrivate: boolean;
-    screenshotUrl?: string | undefined;
-    screenshotUnavailable?: boolean | undefined;
-  },
-): IssueDraft {
-  // Live v1 issue-body marker. Keep the legacy prefix so existing triage tools stay compatible.
+function audioBlockFor(opts: IssueOptions): string {
+  if (opts.audioUrl !== undefined && opts.audioSeconds !== undefined) {
+    const label = voiceDurationLabel(opts.audioSeconds);
+    const expires = audioExpiryDate(opts.now ?? new Date());
+    return `\u{1F399} [Voice note (${label})](${opts.audioUrl}) \u2014 expires ${expires}`;
+  }
+  if (opts.audioUnavailable === true) {
+    return "_The app sent a voice note, but it could not be stored._";
+  }
+  return "";
+}
+
+function screenshotBlockFor(opts: IssueOptions): string {
+  if (opts.screenshotUrl !== undefined) {
+    return `**Screenshot**\n\n![Screenshot](${opts.screenshotUrl})`;
+  }
+  if (opts.screenshotUnavailable === true) {
+    return "**Screenshot**\n\n_The app sent a screenshot, but it could not be stored._";
+  }
+  return "";
+}
+
+export function formatIssue(report: FeedbackV2, opts: IssueOptions): IssueDraft {
+  // Live issue-body marker. Keep the v1 prefix so triage tools stay compatible.
   const header = `<!-- feedback-relay report:${report.reportId} v1 -->`;
+  const dictated = report.dictated === true ? "\n<!-- feedback-duck dictated -->" : "";
+  const prefix = `${header}${dictated}\n\n`;
   // A code span keeps the address inert. EMAIL_PATTERN allows no backticks.
   const contactLine =
     opts.isPrivate && report.email !== undefined ? `\nContact: \`${report.email}\`\n` : "";
-  let screenshotBlock = "";
-  if (opts.screenshotUrl !== undefined) {
-    screenshotBlock = `\n\n**Screenshot**\n\n![Screenshot](${opts.screenshotUrl})`;
-  } else if (opts.screenshotUnavailable === true) {
-    screenshotBlock =
-      "\n\n**Screenshot**\n\n_The app sent a screenshot, but it could not be stored._";
-  }
-  const suffix = `${screenshotBlock}\n\n---\n\n${tableFor(report)}\n${contactLine}`;
-  const prefix = `${header}\n\n`;
-  const message = sanitizeMarkdown(report.message);
 
-  const budget = BODY_MAX - prefix.length - suffix.length;
-  const bodyMessage =
-    message.length <= budget ? message : `${message.slice(0, Math.max(0, budget - 1))}${ELLIPSIS}`;
+  const audioBlock = audioBlockFor(opts);
+  const screenshotBlock = screenshotBlockFor(opts);
+  const mediaBlocks = [audioBlock, screenshotBlock]
+    .filter((block) => block.length > 0)
+    .join("\n\n");
+
+  const tail = `${mediaBlocks.length > 0 ? `${mediaBlocks}\n\n` : ""}---\n\n${tableFor(report)}\n${contactLine}`;
+  const budget = BODY_MAX - prefix.length - tail.length - 2;
+  const message = sanitizeMarkdown(report.message);
+  let bodyMessage = "";
+  if (message.length > 0 && budget > 0) {
+    bodyMessage =
+      message.length <= budget
+        ? message
+        : `${message.slice(0, Math.max(0, budget - 1))}${ELLIPSIS}`;
+  }
+
+  const blocks = [bodyMessage, audioBlock, screenshotBlock].filter((block) => block.length > 0);
+  const middle = blocks.join("\n\n");
+  const body = `${prefix}${middle}${middle.length > 0 ? "\n\n" : ""}---\n\n${tableFor(report)}\n${contactLine}`;
 
   return {
-    title: titleFor(report),
-    body: `${prefix}${bodyMessage}${suffix}`,
+    title: titleFor(report, opts.audioSeconds),
+    body,
     labels: labelsFor(report),
   };
 }

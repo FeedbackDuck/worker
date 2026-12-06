@@ -7,8 +7,19 @@ export type StoredShot = {
   customMetadata?: Record<string, string>;
 };
 
+export type RangeRequest = {
+  offset?: number;
+  length?: number;
+  suffix?: number;
+};
+
+export type GetOptions = {
+  range?: RangeRequest;
+};
+
 export type R2MockOptions = {
   failPut?: boolean;
+  failPutFor?: (key: string) => boolean;
   failDelete?: boolean;
   failGet?: boolean;
 };
@@ -56,7 +67,7 @@ export function createR2Mock(options: R2MockOptions = {}): R2Mock {
 
   const bucket = {
     async put(key: string, value: unknown, putOptions?: R2PutOptions) {
-      if (options.failPut) {
+      if (options.failPut === true || options.failPutFor?.(key) === true) {
         throw new Error("mock R2 put failed");
       }
       const bytes = toBytes(value);
@@ -95,7 +106,7 @@ export function createR2Mock(options: R2MockOptions = {}): R2Mock {
       };
     },
 
-    async get(key: string) {
+    async get(key: string, getOptions?: GetOptions) {
       gets.push(key);
       if (options.failGet) {
         throw new Error("mock R2 get failed");
@@ -104,13 +115,27 @@ export function createR2Mock(options: R2MockOptions = {}): R2Mock {
       if (entry === undefined) {
         return null;
       }
+
+      let bodyBytes = entry.bytes;
+      let range: { offset: number; length: number } | undefined;
+      const requested = getOptions?.range;
+      if (
+        requested !== undefined &&
+        typeof requested.offset === "number" &&
+        typeof requested.length === "number"
+      ) {
+        range = { offset: requested.offset, length: requested.length };
+        bodyBytes = entry.bytes.slice(range.offset, range.offset + range.length);
+      }
+
       return {
         key: entry.key,
         size: entry.bytes.byteLength,
+        range,
         httpEtag: `"etag-${entry.key}"`,
         httpMetadata: entry.httpMetadata,
         customMetadata: entry.customMetadata,
-        body: streamFromBytes(entry.bytes),
+        body: streamFromBytes(bodyBytes),
       };
     },
 

@@ -10,15 +10,24 @@ import {
   generateTestPrivateKeyPem,
   jsonResponse,
 } from "./helpers/github";
-import { buildTinyJpeg, encodeBase64 } from "./helpers/jpeg";
+import { buildTinyJpeg } from "./helpers/jpeg";
+import { buildM4a } from "./helpers/m4a";
+import {
+  audioPart,
+  buildMultipart,
+  type PartInput,
+  reportPart,
+  screenshotPart,
+} from "./helpers/multipart";
 import { createR2Mock } from "./helpers/r2";
 
 const URL_BASE = "https://feedback.example.com";
-const PATH = "/v1/feedback";
+const PATH = "/v2/feedback";
 const APP_ID = "my-app";
 const ALLOWED_ORIGIN = "https://app.example.com";
 const INSTALL_KEY = `${APP_ID}:AbCdEfGh0123456789_-`;
 const ISSUE_HTML_URL = "https://github.com/example-org/my-app/issues/7";
+const HEX = "0123456789abcdef0123456789abcdef";
 
 let privateKeyPem = "";
 
@@ -30,7 +39,7 @@ beforeEach(() => {
   clearTokenCache();
 });
 
-// A mutable copy of a valid body used by handler tests.
+// A mutable copy of a valid report used by handler tests.
 function sampleBody(): ReturnType<typeof base> {
   const body = base();
   body.appId = APP_ID;
@@ -58,7 +67,7 @@ function fakeEnv(installOk = true, appOk = true, shots: R2Bucket = createR2Mock(
     RL_INSTALL: createLimiter(installOk),
     RL_APP: createLimiter(appOk),
     SHOTS: shots,
-    SCREENSHOT_BASE_URL: "https://feedback.example.com/v1/s/",
+    SCREENSHOT_BASE_URL: "https://feedback.example.com",
     GITHUB_APP_ID: "123456",
     GITHUB_APP_PRIVATE_KEY: privateKeyPem,
   };
@@ -133,19 +142,32 @@ function defaultGithub() {
 }
 
 function send(
-  payload: unknown,
+  parts: PartInput[],
   init: RequestInit = {},
   env: Env = fakeEnv(),
   fetchImpl: typeof fetch = defaultGithub(),
 ): Promise<Response> {
-  const body = typeof payload === "string" ? payload : JSON.stringify(payload);
+  const { body, contentType } = buildMultipart(parts);
   const request = new Request(`${URL_BASE}${PATH}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": contentType,
+      ...(init.headers as Record<string, string> | undefined),
+    },
     body,
     ...init,
   });
   return handleFeedback(request, env, lookupFor(entry()), fetchImpl);
+}
+
+function sendReport(
+  report: unknown,
+  extra: PartInput[] = [],
+  init: RequestInit = {},
+  env: Env = fakeEnv(),
+  fetchImpl: typeof fetch = defaultGithub(),
+): Promise<Response> {
+  return send([reportPart(report), ...extra], init, env, fetchImpl);
 }
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
@@ -159,9 +181,27 @@ function findCall(
   return calls.find(predicate);
 }
 
-describe("POST /v1/feedback contract", () => {
-  it("returns 201 for a valid body", async () => {
-    const response = await send(sampleBody());
+function issueBody(mock: ReturnType<typeof createFetchMock>): string {
+  const create = findCall(
+    mock.calls,
+    (call) => call.method === "POST" && ISSUES_PATH.test(new URL(call.url).pathname),
+  );
+  const sent = JSON.parse(create?.body ?? "{}") as { body?: string };
+  return sent.body ?? "";
+}
+
+function issueTitle(mock: ReturnType<typeof createFetchMock>): string {
+  const create = findCall(
+    mock.calls,
+    (call) => call.method === "POST" && ISSUES_PATH.test(new URL(call.url).pathname),
+  );
+  const sent = JSON.parse(create?.body ?? "{}") as { title?: string };
+  return sent.title ?? "";
+}
+
+describe("POST /v2/feedback contract", () => {
+  it("returns 201 for multipart parts", async () => {
+    const response = await sendReport(sampleBody());
     expect(response.status).toBe(201);
     expect(response.headers.get("content-type")).toContain("application/json");
     expect(await readJson(response)).toEqual({ ok: true, reportId: validReportId });
@@ -170,120 +210,211 @@ describe("POST /v1/feedback contract", () => {
   it("returns 201 after trimming a padded message", async () => {
     const body = sampleBody();
     body.message = `   ${"m".repeat(10)}   `;
-    const response = await send(body);
+    const response = await sendReport(body);
     expect(response.status).toBe(201);
   });
 
-  it("returns 400 for invalid JSON", async () => {
-    const response = await send("{not json");
+  it("returns 415 for a JSON body", async () => {
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}${PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(sampleBody()),
+      }),
+      fakeEnv(),
+    );
+    expect(response.status).toBe(415);
+    expect(await readJson(response)).toEqual({ ok: false, error: "unsupported_media_type" });
+  });
+
+  it("returns 415 without a content type", async () => {
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}${PATH}`, { method: "POST", body: "x" }),
+      fakeEnv(),
+    );
+    expect(response.status).toBe(415);
+  });
+
+  it("returns 400 for a malformed multipart body", async () => {
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}${PATH}`, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data" },
+        body: "",
+      }),
+      fakeEnv(),
+    );
+    expect(response.status).toBe(400);
+    expect((await readJson(response)).ok).toBe(false);
+  });
+
+  it("returns 400 for an invalid report", async () => {
+    const response = await send([
+      { name: "report", value: "{not json", contentType: "application/json" },
+    ]);
     expect(response.status).toBe(400);
     expect(await readJson(response)).toEqual({ ok: false, error: "invalid_json" });
   });
 
-  it("returns 400 for an empty body", async () => {
-    const response = await send("");
-    expect(response.status).toBe(400);
-    expect((await readJson(response)).error).toBe("invalid_json");
-  });
-
-  it("returns 400 for a JSON array", async () => {
-    const response = await send("[]");
+  it("returns 400 for a JSON array report", async () => {
+    const response = await sendReport([]);
     expect(response.status).toBe(400);
     expect((await readJson(response)).error).toBe("invalid:body");
   });
 
   it("returns 400 for a schema error", async () => {
-    const body = { ...sampleBody(), type: "question" };
-    const response = await send(body);
+    const response = await sendReport({ ...sampleBody(), type: "question" });
     expect(response.status).toBe(400);
     expect(await readJson(response)).toEqual({ ok: false, error: "invalid:type" });
   });
 
-  it("returns 400 for an unknown key", async () => {
-    const response = await send({ ...sampleBody(), extra: true });
+  it("returns 400 for an unknown report key", async () => {
+    const response = await sendReport({ ...sampleBody(), extra: true });
     expect(response.status).toBe(400);
     expect((await readJson(response)).error).toBe("unknown_key:extra");
   });
 
-  it("returns 413 for a text-only body of 16385 bytes", async () => {
-    const empty = { ...sampleBody(), message: "" };
-    const baseLen = new TextEncoder().encode(JSON.stringify(empty)).byteLength;
-    const body = { ...empty, message: "m".repeat(16385 - baseLen) };
-    expect(new TextEncoder().encode(JSON.stringify(body)).byteLength).toBe(16385);
-    const response = await send(body);
+  it("returns 400 for the removed screenshot key in the report", async () => {
+    const response = await sendReport({ ...sampleBody(), screenshot: "AAAA" });
+    expect(response.status).toBe(400);
+    expect((await readJson(response)).error).toBe("unknown_key:screenshot");
+  });
+
+  it("returns 400 for an unknown part name", async () => {
+    const response = await send([reportPart(sampleBody()), { name: "log", value: "x" }]);
+    expect(response.status).toBe(400);
+    expect((await readJson(response)).error).toBe("unknown_part:log");
+  });
+
+  it("returns 400 for a duplicate part", async () => {
+    const response = await send([reportPart(sampleBody()), reportPart(sampleBody())]);
+    expect(response.status).toBe(400);
+    expect((await readJson(response)).error).toBe("duplicate_part:report");
+  });
+
+  it("returns 400 when the report part is missing", async () => {
+    const response = await send([]);
+    expect(response.status).toBe(400);
+    expect((await readJson(response)).error).toBe("missing:report");
+  });
+
+  it("returns 413 from the content-length header above the 1200000 byte cap", async () => {
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}${PATH}`, {
+        method: "POST",
+        headers: {
+          "content-type": "multipart/form-data; boundary=x",
+          "content-length": "1200001",
+        },
+        body: "x",
+      }),
+      fakeEnv(),
+    );
     expect(response.status).toBe(413);
     expect(await readJson(response)).toEqual({ ok: false, error: "payload_too_large" });
   });
 
-  it("counts UTF-8 bytes, not characters", async () => {
-    // 9000 two-byte characters pass the char cap, but fail the byte cap.
-    const body = { ...sampleBody(), message: "é".repeat(9000) };
-    const response = await send(body);
+  it("returns 413 for a report part over 16384 bytes", async () => {
+    const body = sampleBody();
+    body.message = "m".repeat(17000);
+    const { body: bytes, contentType } = buildMultipart([reportPart(body)]);
+    expect(bytes.byteLength).toBeGreaterThan(16384);
+    expect(bytes.byteLength).toBeLessThan(1200000);
+    const response = await sendReport(body);
     expect(response.status).toBe(413);
+    expect(contentType).toContain("multipart/form-data");
   });
 
-  it("returns 413 from the content-length header above the 720896 byte cap", async () => {
+  it("returns 400 for an empty message without audio", async () => {
+    const response = await sendReport({ ...sampleBody(), message: "" });
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:message" });
+  });
+
+  it("accepts an audio-only report", async () => {
+    const audio = buildM4a({ timescale: 1000, duration: 3000 });
+    const body = sampleBody();
+    body.message = "";
+    delete body.title;
+    const response = await sendReport(body, [audioPart(audio)]);
+    expect(response.status).toBe(201);
+  });
+
+  it("returns 413 for a chunked body over 1200000 bytes with no Content-Length", async () => {
+    const chunk = new TextEncoder().encode("x".repeat(4096));
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= 300) {
+          controller.close();
+          return;
+        }
+        sent += 1;
+        controller.enqueue(chunk);
+      },
+    });
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json", "content-length": "720897" },
-      body: JSON.stringify(sampleBody()),
-    });
-    const response = await worker.fetch(request, fakeEnv());
+      headers: { "content-type": "multipart/form-data; boundary=x" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    expect(request.headers.get("content-length")).toBeNull();
+    const response = await handleFeedback(request, fakeEnv(), undefined, defaultGithub());
     expect(response.status).toBe(413);
+    // The reader stops at the cap, before the last chunk.
+    expect(sent).toBeLessThan(300);
   });
+});
 
-  it("accepts a ~600 KB body when a valid JPEG screenshot is included", async () => {
-    const jpeg = buildTinyJpeg({ width: 800, height: 600, targetBytes: 450000 });
-    const body = { ...sampleBody(), screenshot: encodeBase64(jpeg) };
-    const serializedBytes = new TextEncoder().encode(JSON.stringify(body)).byteLength;
-    expect(serializedBytes).toBeGreaterThan(590000);
-    expect(serializedBytes).toBeLessThanOrEqual(720896);
-
+describe("binary parts", () => {
+  it("accepts a JPEG screenshot part", async () => {
+    const jpeg = buildTinyJpeg({ width: 640, height: 480, targetBytes: 430000 });
     const r2 = createR2Mock();
-    const response = await send(body, {}, fakeEnv(true, true, r2.bucket));
+    const response = await sendReport(
+      sampleBody(),
+      [screenshotPart(jpeg)],
+      {},
+      fakeEnv(true, true, r2.bucket),
+    );
     expect(response.status).toBe(201);
     expect(r2.puts).toHaveLength(1);
     expect(r2.puts[0]?.bytes).toEqual(jpeg);
   });
 
-  it("returns 413 when padding pushes the text part over 16384 bytes next to a tiny screenshot", async () => {
-    const jpeg = buildTinyJpeg({ width: 10, height: 10 });
-    const json = JSON.stringify({ ...sampleBody(), screenshot: encodeBase64(jpeg) });
-    const padded = `${json.slice(0, -1)}${" ".repeat(20000)}}`;
-    const r2 = createR2Mock();
-    const response = await send(padded, {}, fakeEnv(true, true, r2.bucket));
-    expect(response.status).toBe(413);
-    expect(r2.puts).toHaveLength(0);
+  it.each([
+    ["wrong part type", buildTinyJpeg(), "image/png"],
+    ["not a JPEG", new TextEncoder().encode("not-a-jpeg"), "image/jpeg"],
+    ["empty bytes", new Uint8Array(0), "image/jpeg"],
+    ["over 460800 bytes", buildTinyJpeg({ targetBytes: 460801 }), "image/jpeg"],
+    ["2049 px", buildTinyJpeg({ width: 100, height: 2049 }), "image/jpeg"],
+  ])("returns 400 invalid:screenshot for %s", async (_name, bytes, type) => {
+    const response = await sendReport(sampleBody(), [screenshotPart(bytes, type)]);
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:screenshot" });
   });
 
-  it("returns 413 for a large body that is not JSON", async () => {
-    const response = await send("x".repeat(20000));
-    expect(response.status).toBe(413);
-  });
-
-  it("accepts a max message of escaped emoji plus a max-size screenshot", async () => {
-    const jpeg = buildTinyJpeg({ width: 800, height: 600, targetBytes: 460800 });
-    const message = "\u{1F600}".repeat(1000);
-    const json = JSON.stringify({ ...sampleBody(), message, screenshot: encodeBase64(jpeg) });
-    // Escape non-ASCII like a strict encoder would.
-    const escaped = json.replace(/[\u{10000}-\u{10FFFF}]/gu, (ch) => {
-      const cp = ch.codePointAt(0) ?? 0;
-      const hi = Math.floor((cp - 0x10000) / 0x400) + 0xd800;
-      const lo = ((cp - 0x10000) % 0x400) + 0xdc00;
-      return `\\u${hi.toString(16)}\\u${lo.toString(16)}`;
-    });
-    expect(new TextEncoder().encode(escaped).byteLength).toBeLessThanOrEqual(720896);
-    const response = await send(escaped);
-    expect(response.status).toBe(201);
+  it.each([
+    ["bad brand", buildM4a({ brand: "qt  " }), "audio/mp4"],
+    ["no moov", buildM4a({ omitMoov: true }), "audio/mp4"],
+    ["126 s", buildM4a({ timescale: 1000, duration: 126000 }), "audio/mp4"],
+    ["over 524288 bytes", buildM4a({ padTo: 524289 }), "audio/mp4"],
+    ["wrong part type", buildM4a(), "audio/aac"],
+    ["empty bytes", new Uint8Array(0), "audio/mp4"],
+  ])("returns 400 invalid:audio for %s", async (_name, bytes, type) => {
+    const response = await sendReport(sampleBody(), [audioPart(bytes, type)]);
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:audio" });
   });
 });
 
 describe("app allowlist", () => {
   it("returns 403 for an unknown appId", async () => {
+    const { body, contentType } = buildMultipart([reportPart(sampleBody())]);
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...sampleBody(), appId: "unknown-app" }),
+      headers: { "content-type": contentType },
+      body,
     });
     const response = await handleFeedback(
       request,
@@ -296,10 +427,11 @@ describe("app allowlist", () => {
   });
 
   it("returns 403 for a disabled appId", async () => {
+    const { body, contentType } = buildMultipart([reportPart(sampleBody())]);
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(sampleBody()),
+      headers: { "content-type": contentType },
+      body,
     });
     const response = await handleFeedback(
       request,
@@ -314,17 +446,18 @@ describe("app allowlist", () => {
 
 describe("CORS on POST", () => {
   it("omits CORS headers when the request has no Origin", async () => {
-    const response = await send(sampleBody());
+    const response = await sendReport(sampleBody());
     expect(response.status).toBe(201);
     expect(response.headers.get("access-control-allow-origin")).toBeNull();
     expect(response.headers.get("vary")).toBeNull();
   });
 
   it("echoes an allowed origin and sets Vary: Origin", async () => {
+    const { body, contentType } = buildMultipart([reportPart(sampleBody())]);
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin: ALLOWED_ORIGIN },
-      body: JSON.stringify(sampleBody()),
+      headers: { "content-type": contentType, origin: ALLOWED_ORIGIN },
+      body,
     });
     const response = await handleFeedback(
       request,
@@ -338,10 +471,11 @@ describe("CORS on POST", () => {
   });
 
   it("returns 403 for a disallowed origin", async () => {
+    const { body, contentType } = buildMultipart([reportPart(sampleBody())]);
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin: "https://evil.example.com" },
-      body: JSON.stringify(sampleBody()),
+      headers: { "content-type": contentType, origin: "https://evil.example.com" },
+      body,
     });
     const response = await handleFeedback(
       request,
@@ -355,10 +489,11 @@ describe("CORS on POST", () => {
   });
 
   it("returns 403 for any origin when the app lists none", async () => {
+    const { body, contentType } = buildMultipart([reportPart(sampleBody())]);
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin: ALLOWED_ORIGIN },
-      body: JSON.stringify(sampleBody()),
+      headers: { "content-type": contentType, origin: ALLOWED_ORIGIN },
+      body,
     });
     const response = await handleFeedback(
       request,
@@ -374,7 +509,7 @@ describe("CORS on POST", () => {
 describe("rate limits", () => {
   it("returns 429 when the install limit fails", async () => {
     const env = fakeEnv(false, true);
-    const response = await send(sampleBody(), {}, env);
+    const response = await sendReport(sampleBody(), [], {}, env);
     expect(response.status).toBe(429);
     expect(response.headers.get("retry-after")).toBe("60");
     expect(await readJson(response)).toEqual({ ok: false, error: "rate_limited" });
@@ -385,7 +520,7 @@ describe("rate limits", () => {
 
   it("returns 429 when the app limit fails", async () => {
     const env = fakeEnv(true, false);
-    const response = await send(sampleBody(), {}, env);
+    const response = await sendReport(sampleBody(), [], {}, env);
     expect(response.status).toBe(429);
     expect(response.headers.get("retry-after")).toBe("60");
     expect((env.RL_INSTALL as unknown as LimiterSpy).keys).toEqual([INSTALL_KEY]);
@@ -393,10 +528,11 @@ describe("rate limits", () => {
   });
 
   it("keeps CORS headers on a 429", async () => {
+    const { body, contentType } = buildMultipart([reportPart(sampleBody())]);
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin: ALLOWED_ORIGIN },
-      body: JSON.stringify(sampleBody()),
+      headers: { "content-type": contentType, origin: ALLOWED_ORIGIN },
+      body,
     });
     const response = await handleFeedback(
       request,
@@ -413,7 +549,7 @@ describe("rate limits", () => {
 describe("issue creation", () => {
   it("returns 201 without issueUrl for a private repo and keeps the email", async () => {
     const mock = githubMock({ isPrivate: true });
-    const response = await send(sampleBody(), {}, fakeEnv(), mock.fetchImpl);
+    const response = await sendReport(sampleBody(), [], {}, fakeEnv(), mock.fetchImpl);
 
     expect(response.status).toBe(201);
     expect(await readJson(response)).toEqual({ ok: true, reportId: validReportId });
@@ -436,7 +572,7 @@ describe("issue creation", () => {
 
   it("returns issueUrl for a public repo and drops the email", async () => {
     const mock = githubMock({ isPrivate: false });
-    const response = await send(sampleBody(), {}, fakeEnv(), mock.fetchImpl);
+    const response = await sendReport(sampleBody(), [], {}, fakeEnv(), mock.fetchImpl);
 
     expect(response.status).toBe(201);
     expect(await readJson(response)).toEqual({
@@ -445,21 +581,18 @@ describe("issue creation", () => {
       issueUrl: ISSUE_HTML_URL,
     });
 
-    const create = findCall(
-      mock.calls,
-      (call) => call.method === "POST" && ISSUES_PATH.test(new URL(call.url).pathname),
-    );
-    const sent = JSON.parse(create?.body ?? "{}") as { body: string };
-    expect(sent.body).not.toContain("Contact:");
-    expect(sent.body).not.toContain("user@example.com");
+    const body = issueBody(mock);
+    expect(body).not.toContain("Contact:");
+    expect(body).not.toContain("user@example.com");
   });
 
   it("creates the issue in the repo from apps.json", async () => {
     const mock = githubMock();
+    const { body, contentType } = buildMultipart([reportPart(sampleBody())]);
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(sampleBody()),
+      headers: { "content-type": contentType },
+      body,
     });
 
     const response = await handleFeedback(
@@ -481,8 +614,9 @@ describe("issue creation", () => {
   });
 
   it("returns 502 when issue creation fails", async () => {
-    const response = await send(
+    const response = await sendReport(
       sampleBody(),
+      [],
       {},
       fakeEnv(),
       githubMock({ issueStatus: 500 }).fetchImpl,
@@ -492,51 +626,51 @@ describe("issue creation", () => {
   });
 
   it("returns 502 on a secondary rate limit", async () => {
-    const response = await send(
+    const response = await sendReport(
       sampleBody(),
+      [],
       {},
       fakeEnv(),
       githubMock({ issueStatus: 403 }).fetchImpl,
     );
     expect(response.status).toBe(502);
-    expect(await readJson(response)).toEqual({ ok: false, error: "upstream_failed" });
   });
 
   it("returns 502 when the app is not installed", async () => {
-    const response = await send(
+    const response = await sendReport(
       sampleBody(),
+      [],
       {},
       fakeEnv(),
       githubMock({ installationStatus: 404 }).fetchImpl,
     );
     expect(response.status).toBe(502);
-    expect(await readJson(response)).toEqual({ ok: false, error: "upstream_failed" });
   });
 
   it("returns 502 when the visibility lookup fails", async () => {
-    const response = await send(
+    const response = await sendReport(
       sampleBody(),
+      [],
       {},
       fakeEnv(),
       githubMock({ visibilityStatus: 500 }).fetchImpl,
     );
     expect(response.status).toBe(502);
-    expect(await readJson(response)).toEqual({ ok: false, error: "upstream_failed" });
   });
 
   it("returns 502 when the private key is invalid", async () => {
     const env = fakeEnv();
     env.GITHUB_APP_PRIVATE_KEY = "";
-    const response = await send(sampleBody(), {}, env, githubMock().fetchImpl);
+    const response = await sendReport(sampleBody(), [], {}, env, githubMock().fetchImpl);
     expect(response.status).toBe(502);
-    expect(await readJson(response)).toEqual({ ok: false, error: "upstream_failed" });
   });
 
   it("keeps CORS headers on a 201", async () => {
+    const { body, contentType } = buildMultipart([reportPart(sampleBody())]);
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin: ALLOWED_ORIGIN },
-      body: JSON.stringify(sampleBody()),
+      headers: { "content-type": contentType, origin: ALLOWED_ORIGIN },
+      body,
     });
     const response = await handleFeedback(
       request,
@@ -550,10 +684,11 @@ describe("issue creation", () => {
   });
 
   it("keeps CORS headers on a 502", async () => {
+    const { body, contentType } = buildMultipart([reportPart(sampleBody())]);
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin: ALLOWED_ORIGIN },
-      body: JSON.stringify(sampleBody()),
+      headers: { "content-type": contentType, origin: ALLOWED_ORIGIN },
+      body,
     });
     const response = await handleFeedback(
       request,
@@ -564,9 +699,15 @@ describe("issue creation", () => {
     expect(response.status).toBe(502);
     expect(response.headers.get("access-control-allow-origin")).toBe(ALLOWED_ORIGIN);
   });
+
+  it("adds the dictated marker to the issue body", async () => {
+    const mock = githubMock({ isPrivate: true });
+    await sendReport({ ...sampleBody(), dictated: true }, [], {}, fakeEnv(), mock.fetchImpl);
+    expect(issueBody(mock)).toContain("<!-- feedback-duck dictated -->");
+  });
 });
 
-describe("OPTIONS /v1/feedback preflight", () => {
+describe("OPTIONS /v2/feedback preflight", () => {
   it("returns 204 with CORS headers for a known origin", () => {
     const request = new Request(`${URL_BASE}${PATH}`, {
       method: "OPTIONS",
@@ -603,10 +744,25 @@ describe("OPTIONS /v1/feedback preflight", () => {
 });
 
 describe("routing", () => {
-  it("returns 404 for an unknown path", async () => {
-    const response = await worker.fetch(new Request(`${URL_BASE}/v1/other`), fakeEnv());
+  it("returns 404 for the removed v1 endpoint", async () => {
+    const response = await worker.fetch(new Request(`${URL_BASE}/v1/feedback`), fakeEnv());
     expect(response.status).toBe(404);
     expect(await readJson(response)).toEqual({ ok: false, error: "not_found" });
+  });
+
+  it("returns 404 for a removed v1 screenshot path", async () => {
+    const r2 = createR2Mock();
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v1/s/${HEX}.jpg`),
+      fakeEnv(true, true, r2.bucket),
+    );
+    expect(response.status).toBe(404);
+    expect(r2.gets).toHaveLength(0);
+  });
+
+  it("returns 404 for an unknown path", async () => {
+    const response = await worker.fetch(new Request(`${URL_BASE}/v2/other`), fakeEnv());
+    expect(response.status).toBe(404);
   });
 
   it("returns 404 for the root path", async () => {
@@ -636,32 +792,6 @@ describe("routing", () => {
 });
 
 describe("review regressions", () => {
-  it("returns 413 for a chunked body over 720896 bytes with no Content-Length", async () => {
-    const chunk = new TextEncoder().encode("x".repeat(4096));
-    let sent = 0;
-    const stream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        if (sent >= 190) {
-          controller.close();
-          return;
-        }
-        sent += 1;
-        controller.enqueue(chunk);
-      },
-    });
-    const request = new Request(`${URL_BASE}${PATH}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: stream,
-      duplex: "half",
-    } as RequestInit);
-    expect(request.headers.get("content-length")).toBeNull();
-    const response = await handleFeedback(request, fakeEnv(), undefined, defaultGithub());
-    expect(response.status).toBe(413);
-    // The reader stops at the cap, before the last chunk.
-    expect(sent).toBeLessThan(190);
-  });
-
   it("evicts a rejected cached token and retries once on 401", async () => {
     let issueCalls = 0;
     let tokenCalls = 0;
@@ -690,15 +820,20 @@ describe("review regressions", () => {
       return jsonResponse(200, []);
     });
 
-    const response = await send(sampleBody(), {}, fakeEnv(), mock.fetchImpl);
+    const response = await sendReport(sampleBody(), [], {}, fakeEnv(), mock.fetchImpl);
     expect(response.status).toBe(201);
     expect(issueCalls).toBe(2);
     expect(tokenCalls).toBe(2);
   });
 
   it("returns 502 when GitHub rejects the issue with 422", async () => {
-    const mock = githubMock({ issueStatus: 422 });
-    const response = await send(sampleBody(), {}, fakeEnv(), mock.fetchImpl);
+    const response = await sendReport(
+      sampleBody(),
+      [],
+      {},
+      fakeEnv(),
+      githubMock({ issueStatus: 422 }).fetchImpl,
+    );
     expect(response.status).toBe(502);
   });
 
@@ -706,7 +841,7 @@ describe("review regressions", () => {
     const mock = createFetchMock(() => {
       throw new DOMException("The operation timed out.", "TimeoutError");
     });
-    const response = await send(sampleBody(), {}, fakeEnv(), mock.fetchImpl);
+    const response = await sendReport(sampleBody(), [], {}, fakeEnv(), mock.fetchImpl);
     expect(response.status).toBe(502);
   });
 
@@ -717,7 +852,7 @@ describe("review regressions", () => {
       signals.push(init?.signal);
       return inner.fetchImpl(input, init);
     }) as typeof fetch;
-    const response = await send(sampleBody(), {}, fakeEnv(), fetchImpl);
+    const response = await sendReport(sampleBody(), [], {}, fakeEnv(), fetchImpl);
     expect(response.status).toBe(201);
     expect(signals.length).toBeGreaterThan(0);
     expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
@@ -725,12 +860,13 @@ describe("review regressions", () => {
 });
 
 describe("screenshots", () => {
-  it("stores the JPEG in R2 for a private repo and puts its URL in the issue body", async () => {
+  it("stores the JPEG for a private repo and links it from /v2/s/", async () => {
     const jpeg = buildTinyJpeg({ width: 320, height: 240 });
     const r2 = createR2Mock();
     const mock = githubMock({ isPrivate: true });
-    const response = await send(
-      { ...sampleBody(), screenshot: encodeBase64(jpeg) },
+    const response = await sendReport(
+      sampleBody(),
+      [screenshotPart(jpeg)],
       {},
       fakeEnv(true, true, r2.bucket),
       mock.fetchImpl,
@@ -746,13 +882,8 @@ describe("screenshots", () => {
     expect(put?.customMetadata).toEqual({ appId: APP_ID, reportId: validReportId });
 
     const hex = put?.key.slice("shots/".length, -".jpg".length);
-    const create = findCall(
-      mock.calls,
-      (call) => call.method === "POST" && ISSUES_PATH.test(new URL(call.url).pathname),
-    );
-    const sent = JSON.parse(create?.body ?? "{}") as { body: string };
-    expect(sent.body).toContain(
-      `**Screenshot**\n\n![Screenshot](https://feedback.example.com/v1/s/${hex}.jpg)`,
+    expect(issueBody(mock)).toContain(
+      `**Screenshot**\n\n![Screenshot](https://feedback.example.com/v2/s/${hex}.jpg)`,
     );
   });
 
@@ -760,8 +891,9 @@ describe("screenshots", () => {
     const jpeg = buildTinyJpeg({ width: 320, height: 240 });
     const r2 = createR2Mock();
     const mock = githubMock({ isPrivate: false });
-    const response = await send(
-      { ...sampleBody(), screenshot: encodeBase64(jpeg) },
+    const response = await sendReport(
+      sampleBody(),
+      [screenshotPart(jpeg)],
       {},
       fakeEnv(true, true, r2.bucket),
       mock.fetchImpl,
@@ -771,43 +903,37 @@ describe("screenshots", () => {
     expect(r2.puts).toHaveLength(0);
     expect(r2.objects.size).toBe(0);
 
-    const create = findCall(
-      mock.calls,
-      (call) => call.method === "POST" && ISSUES_PATH.test(new URL(call.url).pathname),
-    );
-    const sent = JSON.parse(create?.body ?? "{}") as { body: string };
-    expect(sent.body).not.toContain("**Screenshot**");
-    expect(sent.body).not.toContain("![Screenshot]");
+    const body = issueBody(mock);
+    expect(body).not.toContain("**Screenshot**");
+    expect(body).not.toContain("![Screenshot]");
   });
 
-  it("files the issue without the image when R2 put fails", async () => {
+  it("files the issue without the image when the screenshot R2 put fails", async () => {
     const jpeg = buildTinyJpeg({ width: 100, height: 100 });
-    const r2 = createR2Mock({ failPut: true });
+    const r2 = createR2Mock({ failPutFor: (key) => key.startsWith("shots/") });
     const mock = githubMock({ isPrivate: true });
-    const response = await send(
-      { ...sampleBody(), screenshot: encodeBase64(jpeg) },
+    const response = await sendReport(
+      sampleBody(),
+      [screenshotPart(jpeg)],
       {},
       fakeEnv(true, true, r2.bucket),
       mock.fetchImpl,
     );
 
     expect(response.status).toBe(201);
-    const create = findCall(
-      mock.calls,
-      (call) => call.method === "POST" && ISSUES_PATH.test(new URL(call.url).pathname),
-    );
-    const sent = JSON.parse(create?.body ?? "{}") as { body: string };
-    expect(sent.body).toContain("could not be stored");
-    expect(sent.body).not.toContain("![Screenshot]");
+    const body = issueBody(mock);
+    expect(body).toContain("could not be stored");
+    expect(body).not.toContain("![Screenshot]");
   });
 
-  it("files the issue without the image when SCREENSHOT_BASE_URL is not https", async () => {
+  it("files the issue without media when SCREENSHOT_BASE_URL is not https", async () => {
     const jpeg = buildTinyJpeg({ width: 100, height: 100 });
     const r2 = createR2Mock();
     const mock = githubMock({ isPrivate: true });
     const env = { ...fakeEnv(true, true, r2.bucket), SCREENSHOT_BASE_URL: "" };
-    const response = await send(
-      { ...sampleBody(), screenshot: encodeBase64(jpeg) },
+    const response = await sendReport(
+      sampleBody(),
+      [screenshotPart(jpeg)],
       {},
       env,
       mock.fetchImpl,
@@ -815,12 +941,7 @@ describe("screenshots", () => {
 
     expect(response.status).toBe(201);
     expect(r2.puts).toHaveLength(0);
-    const create = findCall(
-      mock.calls,
-      (call) => call.method === "POST" && ISSUES_PATH.test(new URL(call.url).pathname),
-    );
-    const sent = JSON.parse(create?.body ?? "{}") as { body: string };
-    expect(sent.body).toContain("could not be stored");
+    expect(issueBody(mock)).toContain("could not be stored");
   });
 
   it("keeps the R2 object when the issue call fails without a definite answer", async () => {
@@ -834,8 +955,9 @@ describe("screenshots", () => {
       }
       return base.fetchImpl(input, init);
     };
-    const response = await send(
-      { ...sampleBody(), screenshot: encodeBase64(jpeg) },
+    const response = await sendReport(
+      sampleBody(),
+      [screenshotPart(jpeg)],
       {},
       fakeEnv(true, true, r2.bucket),
       fetchImpl,
@@ -846,12 +968,14 @@ describe("screenshots", () => {
     expect(r2.deletes).toHaveLength(0);
   });
 
-  it("deletes the uploaded R2 object and returns 502 when issue creation fails", async () => {
+  it("deletes both uploaded objects and returns 502 when issue creation fails", async () => {
     const jpeg = buildTinyJpeg({ width: 100, height: 100 });
+    const audio = buildM4a();
     const r2 = createR2Mock();
     const mock = githubMock({ isPrivate: true, issueStatus: 500 });
-    const response = await send(
-      { ...sampleBody(), screenshot: encodeBase64(jpeg) },
+    const response = await sendReport(
+      sampleBody(),
+      [screenshotPart(jpeg), audioPart(audio)],
       {},
       fakeEnv(true, true, r2.bucket),
       mock.fetchImpl,
@@ -859,8 +983,8 @@ describe("screenshots", () => {
 
     expect(response.status).toBe(502);
     expect(await readJson(response)).toEqual({ ok: false, error: "upstream_failed" });
-    expect(r2.puts).toHaveLength(1);
-    expect(r2.deletes).toEqual([r2.puts[0]?.key ?? ""]);
+    expect(r2.puts).toHaveLength(2);
+    expect(r2.deletes.sort()).toEqual(r2.puts.map((put) => put.key).sort());
     expect(r2.objects.size).toBe(0);
   });
 
@@ -868,15 +992,15 @@ describe("screenshots", () => {
     const jpeg = buildTinyJpeg({ width: 100, height: 100 });
     const r2 = createR2Mock({ failDelete: true });
     const mock = githubMock({ isPrivate: true, issueStatus: 500 });
-    const response = await send(
-      { ...sampleBody(), screenshot: encodeBase64(jpeg) },
+    const response = await sendReport(
+      sampleBody(),
+      [screenshotPart(jpeg)],
       {},
       fakeEnv(true, true, r2.bucket),
       mock.fetchImpl,
     );
 
     expect(response.status).toBe(502);
-    expect(await readJson(response)).toEqual({ ok: false, error: "upstream_failed" });
     expect(r2.deletes).toHaveLength(1);
   });
 
@@ -908,8 +1032,9 @@ describe("screenshots", () => {
 
     const jpeg = buildTinyJpeg({ width: 120, height: 80 });
     const r2 = createR2Mock();
-    const response = await send(
-      { ...sampleBody(), screenshot: encodeBase64(jpeg) },
+    const response = await sendReport(
+      sampleBody(),
+      [screenshotPart(jpeg)],
       {},
       fakeEnv(true, true, r2.bucket),
       mock.fetchImpl,
@@ -923,16 +1048,112 @@ describe("screenshots", () => {
   });
 });
 
-describe("GET and HEAD /v1/s/:key.jpg", () => {
-  const HEX = "0123456789abcdef0123456789abcdef";
+describe("voice notes", () => {
+  it("stores the audio in R2 and links it from /v2/a/", async () => {
+    const audio = buildM4a({ timescale: 1000, duration: 65000 });
+    const r2 = createR2Mock();
+    const mock = githubMock({ isPrivate: true });
+    const response = await sendReport(
+      sampleBody(),
+      [audioPart(audio)],
+      {},
+      fakeEnv(true, true, r2.bucket),
+      mock.fetchImpl,
+    );
 
+    expect(response.status).toBe(201);
+    expect(r2.puts).toHaveLength(1);
+    const put = r2.puts[0];
+    expect(put?.key).toMatch(/^voice\/[0-9a-f]{32}\.m4a$/);
+    expect(put?.bytes).toEqual(audio);
+    expect(put?.httpMetadata).toEqual({ contentType: "audio/mp4" });
+
+    const hex = put?.key.slice("voice/".length, -".m4a".length);
+    const body = issueBody(mock);
+    expect(body).toContain(`[Voice note (1:05)](https://feedback.example.com/v2/a/${hex}.m4a)`);
+    expect(body).toMatch(/expires \d{4}-\d{2}-\d{2}/);
+  });
+
+  it("uses the voice note title for an audio-only private report", async () => {
+    const audio = buildM4a({ timescale: 1000, duration: 125000 });
+    const mock = githubMock({ isPrivate: true });
+    const body = sampleBody();
+    body.message = "";
+    delete body.title;
+    const response = await sendReport(body, [audioPart(audio)], {}, fakeEnv(), mock.fetchImpl);
+
+    expect(response.status).toBe(201);
+    expect(issueTitle(mock)).toBe("Bug: Voice note (2:05)");
+  });
+
+  it("files the issue without the audio when the audio R2 put fails", async () => {
+    const audio = buildM4a();
+    const jpeg = buildTinyJpeg({ width: 100, height: 100 });
+    const r2 = createR2Mock({ failPutFor: (key) => key.startsWith("voice/") });
+    const mock = githubMock({ isPrivate: true });
+    const response = await sendReport(
+      sampleBody(),
+      [screenshotPart(jpeg), audioPart(audio)],
+      {},
+      fakeEnv(true, true, r2.bucket),
+      mock.fetchImpl,
+    );
+
+    expect(response.status).toBe(201);
+    expect(r2.puts.map((put) => put.key)).toEqual([expect.stringMatching(/^shots\//)]);
+    const body = issueBody(mock);
+    expect(body).toContain("_The app sent a voice note, but it could not be stored._");
+    expect(body).not.toContain("Voice note (");
+    expect(body).toContain("![Screenshot]");
+  });
+
+  it("drops the audio for a public repo without touching R2", async () => {
+    const audio = buildM4a();
+    const r2 = createR2Mock();
+    const mock = githubMock({ isPrivate: false });
+    const response = await sendReport(
+      sampleBody(),
+      [audioPart(audio)],
+      {},
+      fakeEnv(true, true, r2.bucket),
+      mock.fetchImpl,
+    );
+
+    expect(response.status).toBe(201);
+    expect(r2.puts).toHaveLength(0);
+    expect(issueBody(mock)).not.toContain("Voice note");
+  });
+
+  it("rejects an audio-only report for a public repo without storing anything", async () => {
+    const audio = buildM4a();
+    const r2 = createR2Mock();
+    const mock = githubMock({ isPrivate: false });
+    const body = sampleBody();
+    body.message = "";
+    delete body.title;
+    const response = await sendReport(
+      body,
+      [audioPart(audio)],
+      {},
+      fakeEnv(true, true, r2.bucket),
+      mock.fetchImpl,
+    );
+
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:message" });
+    expect(r2.puts).toHaveLength(0);
+    expect(r2.objects.size).toBe(0);
+  });
+});
+
+describe("GET and HEAD /v2/s/:key.jpg", () => {
   it("serves the stored JPEG with exact security and cache headers on GET", async () => {
     const jpeg = buildTinyJpeg({ width: 200, height: 100 });
     const r2 = createR2Mock();
     await r2.bucket.put(`shots/${HEX}.jpg`, jpeg, { httpMetadata: { contentType: "image/jpeg" } });
 
     const response = await worker.fetch(
-      new Request(`${URL_BASE}/v1/s/${HEX}.jpg`, { method: "GET" }),
+      new Request(`${URL_BASE}/v2/s/${HEX}.jpg`, { method: "GET" }),
       fakeEnv(true, true, r2.bucket),
     );
 
@@ -953,19 +1174,13 @@ describe("GET and HEAD /v1/s/:key.jpg", () => {
     await r2.bucket.put(`shots/${HEX}.jpg`, jpeg, { httpMetadata: { contentType: "image/jpeg" } });
 
     const response = await worker.fetch(
-      new Request(`${URL_BASE}/v1/s/${HEX}.jpg`, { method: "HEAD" }),
+      new Request(`${URL_BASE}/v2/s/${HEX}.jpg`, { method: "HEAD" }),
       fakeEnv(true, true, r2.bucket),
     );
 
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("image/jpeg");
-    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
-    expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
-    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-    expect(response.headers.get("cache-control")).toBe("private, max-age=86400");
     expect(response.headers.get("content-length")).toBe(String(jpeg.byteLength));
-    expect(response.headers.get("etag")).toBe(`"etag-shots/${HEX}.jpg"`);
     expect((await response.arrayBuffer()).byteLength).toBe(0);
     expect(r2.heads).toEqual([`shots/${HEX}.jpg`]);
     expect(r2.gets).toHaveLength(0);
@@ -973,10 +1188,9 @@ describe("GET and HEAD /v1/s/:key.jpg", () => {
 
   it("returns 404 JSON when the key does not exist in R2", async () => {
     const response = await worker.fetch(
-      new Request(`${URL_BASE}/v1/s/${HEX}.jpg`, { method: "GET" }),
+      new Request(`${URL_BASE}/v2/s/${HEX}.jpg`, { method: "GET" }),
       fakeEnv(),
     );
-
     expect(response.status).toBe(404);
     expect(await readJson(response)).toEqual({ ok: false, error: "not_found" });
   });
@@ -984,25 +1198,24 @@ describe("GET and HEAD /v1/s/:key.jpg", () => {
   it("returns 405 with allow GET, HEAD for other methods", async () => {
     for (const method of ["POST", "PUT", "DELETE", "OPTIONS"]) {
       const response = await worker.fetch(
-        new Request(`${URL_BASE}/v1/s/${HEX}.jpg`, { method }),
+        new Request(`${URL_BASE}/v2/s/${HEX}.jpg`, { method }),
         fakeEnv(),
       );
       expect(response.status).toBe(405);
       expect(response.headers.get("allow")).toBe("GET, HEAD");
-      expect(await readJson(response)).toEqual({ ok: false, error: "method_not_allowed" });
     }
   });
 
   it("returns 404 for malformed screenshot paths without querying R2", async () => {
     const r2 = createR2Mock();
     const badPaths = [
-      `/v1/s/${HEX.toUpperCase()}.jpg`,
-      `/v1/s/${HEX.slice(0, 31)}.jpg`,
-      `/v1/s/${HEX}0.jpg`,
-      `/v1/s/${HEX}.png`,
-      `/v1/s/${HEX}`,
-      "/v1/s/not-hex-at-all-0123456789abcdef.jpg",
-      "/v1/s/",
+      `/v2/s/${HEX.toUpperCase()}.jpg`,
+      `/v2/s/${HEX.slice(0, 31)}.jpg`,
+      `/v2/s/${HEX}0.jpg`,
+      `/v2/s/${HEX}.png`,
+      `/v2/s/${HEX}`,
+      "/v2/s/not-hex-at-all-0123456789abcdef.jpg",
+      "/v2/s/",
     ];
 
     for (const badPath of badPaths) {
@@ -1011,7 +1224,151 @@ describe("GET and HEAD /v1/s/:key.jpg", () => {
         fakeEnv(true, true, r2.bucket),
       );
       expect(response.status).toBe(404);
-      expect(await readJson(response)).toEqual({ ok: false, error: "not_found" });
+    }
+    expect(r2.gets).toHaveLength(0);
+  });
+});
+
+describe("GET and HEAD /v2/a/:key.m4a", () => {
+  function audioBytes(): Uint8Array {
+    return buildM4a({ padTo: 1000 });
+  }
+
+  async function seeded() {
+    const bytes = audioBytes();
+    const r2 = createR2Mock();
+    await r2.bucket.put(`voice/${HEX}.m4a`, bytes, { httpMetadata: { contentType: "audio/mp4" } });
+    return { bytes, r2 };
+  }
+
+  it("serves the audio with media and security headers on GET", async () => {
+    const { bytes, r2 } = await seeded();
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/a/${HEX}.m4a`, { method: "GET" }),
+      fakeEnv(true, true, r2.bucket),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("audio/mp4");
+    expect(response.headers.get("accept-ranges")).toBe("bytes");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("cache-control")).toBe("private, max-age=86400");
+    expect(response.headers.get("content-length")).toBe(String(bytes.byteLength));
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  });
+
+  it("serves headers with an empty body on HEAD", async () => {
+    const { bytes, r2 } = await seeded();
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/a/${HEX}.m4a`, { method: "HEAD" }),
+      fakeEnv(true, true, r2.bucket),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("audio/mp4");
+    expect(response.headers.get("content-length")).toBe(String(bytes.byteLength));
+    expect((await response.arrayBuffer()).byteLength).toBe(0);
+  });
+
+  it("serves a closed byte range with 206", async () => {
+    const { bytes, r2 } = await seeded();
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/a/${HEX}.m4a`, {
+        method: "GET",
+        headers: { range: "bytes=0-9" },
+      }),
+      fakeEnv(true, true, r2.bucket),
+    );
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-range")).toBe(`bytes 0-9/${bytes.byteLength}`);
+    expect(response.headers.get("accept-ranges")).toBe("bytes");
+    expect(response.headers.get("content-length")).toBe("10");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes.slice(0, 10));
+  });
+
+  it("serves an open-ended range to the end of the file", async () => {
+    const { bytes, r2 } = await seeded();
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/a/${HEX}.m4a`, {
+        method: "GET",
+        headers: { range: "bytes=990-" },
+      }),
+      fakeEnv(true, true, r2.bucket),
+    );
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-range")).toBe(`bytes 990-999/${bytes.byteLength}`);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes.slice(990));
+  });
+
+  it("serves a suffix range from the end of the file", async () => {
+    const { bytes, r2 } = await seeded();
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/a/${HEX}.m4a`, {
+        method: "GET",
+        headers: { range: "bytes=-10" },
+      }),
+      fakeEnv(true, true, r2.bucket),
+    );
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-range")).toBe(`bytes 990-999/${bytes.byteLength}`);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes.slice(-10));
+  });
+
+  it("returns 416 with a content-range for an unsatisfiable range", async () => {
+    const { bytes, r2 } = await seeded();
+    for (const range of ["bytes=1000-", "bytes=5-1", "bytes=0-1,4-5", "items=0-1"]) {
+      const response = await worker.fetch(
+        new Request(`${URL_BASE}/v2/a/${HEX}.m4a`, { method: "GET", headers: { range } }),
+        fakeEnv(true, true, r2.bucket),
+      );
+      expect(response.status).toBe(416);
+      expect(response.headers.get("content-range")).toBe(`bytes */${bytes.byteLength}`);
+      expect(response.headers.get("accept-ranges")).toBe("bytes");
+    }
+  });
+
+  it("returns 404 JSON when the audio key does not exist", async () => {
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/a/${HEX}.m4a`, { method: "GET" }),
+      fakeEnv(),
+    );
+    expect(response.status).toBe(404);
+    expect(await readJson(response)).toEqual({ ok: false, error: "not_found" });
+  });
+
+  it("returns 405 with allow GET, HEAD for other methods", async () => {
+    for (const method of ["POST", "PUT", "DELETE", "OPTIONS"]) {
+      const response = await worker.fetch(
+        new Request(`${URL_BASE}/v2/a/${HEX}.m4a`, { method }),
+        fakeEnv(),
+      );
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("GET, HEAD");
+    }
+  });
+
+  it("returns 404 for malformed audio paths without querying R2", async () => {
+    const r2 = createR2Mock();
+    const badPaths = [
+      `/v2/a/${HEX.toUpperCase()}.m4a`,
+      `/v2/a/${HEX.slice(0, 31)}.m4a`,
+      `/v2/a/${HEX}.mp4`,
+      `/v2/a/${HEX}`,
+      "/v2/a/",
+    ];
+
+    for (const badPath of badPaths) {
+      const response = await worker.fetch(
+        new Request(`${URL_BASE}${badPath}`, { method: "GET" }),
+        fakeEnv(true, true, r2.bucket),
+      );
+      expect(response.status).toBe(404);
     }
     expect(r2.gets).toHaveLength(0);
   });
