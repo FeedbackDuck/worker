@@ -27,7 +27,7 @@ The button copies this repository to your GitHub account, creates the R2 bucket 
 2. The Worker checks the parts, the `appId` in `apps.json`, and two rate limits.
 3. The Worker signs a GitHub App JWT with WebCrypto and gets an installation token.
 4. The Worker checks the repository `private` flag. It drops `email`, `screenshot`, and `audio` for public repositories.
-5. The Worker creates a labeled GitHub issue and returns `201`. For public repositories, the response also carries `issueUrl`. SDK v2 shows it as a "View on GitHub" link on the thanks step.
+5. The Worker creates a labeled GitHub issue and returns `201`. For public repositories, the response also carries `issueUrl`. The SDK shows it as a "View on GitHub" link on the thanks step.
 
 ## Manual deployment
 
@@ -140,7 +140,12 @@ It then links both files in the issue.
 
 Both paths send `nosniff`, `noindex`, and sandbox CSP headers.
 Configure an R2 bucket lifecycle rule to expire objects after 180 days.
-The rule must cover `voice/` as well as `shots/`. You can also apply it to the whole bucket.
+The rule must cover `voice/` as well as `shots/`. You can also apply it to the whole bucket:
+
+```bash
+bunx wrangler r2 bucket lifecycle add feedback-duck-screenshots expire-shots shots/ --expire-days 180
+bunx wrangler r2 bucket lifecycle add feedback-duck-screenshots expire-voice voice/ --expire-days 180
+```
 
 ## Privacy
 
