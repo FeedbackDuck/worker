@@ -124,7 +124,7 @@ export async function parseMultipart(request: Request): Promise<MultipartResult>
   for (const [name, value] of form.entries()) {
     const allowed = partName(name);
     if (allowed === null) {
-      return { ok: false, status: 400, error: `unknown_part:${name}` };
+      return { ok: false, status: 400, error: "unknown_part" };
     }
     if (seen.has(allowed)) {
       return { ok: false, status: 400, error: `duplicate_part:${allowed}` };

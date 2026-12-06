@@ -283,7 +283,7 @@ describe("POST /v2/feedback contract", () => {
   it("returns 400 for an unknown part name", async () => {
     const response = await send([reportPart(sampleBody()), { name: "log", value: "x" }]);
     expect(response.status).toBe(400);
-    expect((await readJson(response)).error).toBe("unknown_part:log");
+    expect((await readJson(response)).error).toBe("unknown_part");
   });
 
   it("returns 400 for a duplicate part", async () => {
@@ -1320,9 +1320,33 @@ describe("GET and HEAD /v2/a/:key.m4a", () => {
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes.slice(-10));
   });
 
+  it("answers HEAD with a range with 206 headers and no body", async () => {
+    const { bytes, r2 } = await seeded();
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/a/${HEX}.m4a`, {
+        method: "HEAD",
+        headers: { range: "bytes=0-9" },
+      }),
+      fakeEnv(true, true, r2.bucket),
+    );
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-range")).toBe(`bytes 0-9/${bytes.byteLength}`);
+    expect(response.headers.get("content-length")).toBe("10");
+    expect((await response.arrayBuffer()).byteLength).toBe(0);
+  });
+
   it("returns 416 with a content-range for an unsatisfiable range", async () => {
     const { bytes, r2 } = await seeded();
-    for (const range of ["bytes=1000-", "bytes=5-1", "bytes=0-1,4-5", "items=0-1"]) {
+    for (const range of [
+      "bytes=1000-",
+      "bytes=5-1",
+      "bytes=0-1,4-5",
+      "items=0-1",
+      "bytes=-0",
+      "bytes=-9999999999999999999",
+      "bytes=99999999999999999999-",
+    ]) {
       const response = await worker.fetch(
         new Request(`${URL_BASE}/v2/a/${HEX}.m4a`, { method: "GET", headers: { range } }),
         fakeEnv(true, true, r2.bucket),

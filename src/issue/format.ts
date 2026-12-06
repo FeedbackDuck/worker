@@ -49,6 +49,16 @@ function cut(text: string, max: number): string {
   return `${chars.slice(0, max - 1).join("")}${ELLIPSIS}`;
 }
 
+// Cut by UTF-16 units for the body budget, but never split a surrogate pair.
+function sliceUtf16Safe(text: string, max: number): string {
+  let end = Math.min(max, text.length);
+  const last = text.charCodeAt(end - 1);
+  if (end > 0 && last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 function singleLine(text: string): string {
   return text.replace(/\s*[\r\n]+\s*/g, " ").trim();
 }
@@ -164,7 +174,7 @@ export function formatIssue(report: FeedbackV2, opts: IssueOptions): IssueDraft 
     bodyMessage =
       message.length <= budget
         ? message
-        : `${message.slice(0, Math.max(0, budget - 1))}${ELLIPSIS}`;
+        : `${sliceUtf16Safe(message, Math.max(0, budget - 1))}${ELLIPSIS}`;
   }
 
   const blocks = [bodyMessage, audioBlock, screenshotBlock].filter((block) => block.length > 0);

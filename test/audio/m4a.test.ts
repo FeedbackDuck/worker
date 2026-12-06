@@ -41,6 +41,29 @@ describe("parseM4aDuration", () => {
     expect(parseM4aDuration(buildM4a({ duration: 0 }))).toBeNull();
   });
 
+  it("rejects a duration under 1 second", () => {
+    expect(parseM4aDuration(buildM4a({ timescale: 1000, duration: 200 }))).toBeNull();
+  });
+
+  it("accepts a moov box with a 64-bit largesize header", () => {
+    const moov = mvhdMoov();
+    const large = concatBytes([u32(1), ascii("moov"), u64(16 + moov.payload.length), moov.payload]);
+    expect(parseM4aDuration(concatBytes([ftyp(), large]))).toBeCloseTo(10);
+  });
+
+  it("accepts a last moov box with size 0 (runs to the end)", () => {
+    const moov = mvhdMoov();
+    const open = concatBytes([u32(0), ascii("moov"), moov.payload]);
+    expect(parseM4aDuration(concatBytes([ftyp(), open]))).toBeCloseTo(10);
+  });
+
+  it("rejects a size 0 box before moov", () => {
+    const moov = mvhdMoov();
+    const free = concatBytes([u32(0), ascii("free"), new Uint8Array(4)]);
+    const tail = concatBytes([u32(8 + moov.payload.length), ascii("moov"), moov.payload]);
+    expect(parseM4aDuration(concatBytes([ftyp(), free, tail]))).toBeNull();
+  });
+
   it("rejects a zero timescale", () => {
     expect(parseM4aDuration(buildM4a({ timescale: 0 }))).toBeNull();
   });
@@ -81,3 +104,42 @@ describe("parseM4aDuration", () => {
     expect(parseM4aDuration(bytes)).toBeNull();
   });
 });
+
+function concatBytes(chunks: Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function u32(value: number): Uint8Array {
+  return new Uint8Array([
+    (value >>> 24) & 0xff,
+    (value >>> 16) & 0xff,
+    (value >>> 8) & 0xff,
+    value & 0xff,
+  ]);
+}
+
+function u64(value: number): Uint8Array {
+  return concatBytes([u32(Math.floor(value / 0x100000000)), u32(value % 0x100000000)]);
+}
+
+function ascii(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+function ftyp(): Uint8Array {
+  const payload = concatBytes([ascii("M4A "), u32(0), ascii("M4A "), ascii("isom")]);
+  return concatBytes([u32(8 + payload.length), ascii("ftyp"), payload]);
+}
+
+// A moov payload that holds one version 0 mvhd box of 10 seconds.
+function mvhdMoov(): { payload: Uint8Array } {
+  const mvhd = concatBytes([new Uint8Array([0, 0, 0, 0]), u32(0), u32(0), u32(1000), u32(10000)]);
+  return { payload: concatBytes([u32(8 + mvhd.length), ascii("mvhd"), mvhd]) };
+}

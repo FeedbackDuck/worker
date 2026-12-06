@@ -135,7 +135,7 @@ function durationSeconds(timescale: number | null, duration: number | null): num
     return null;
   }
   const seconds = duration / timescale;
-  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > AUDIO_MAX_DURATION_SECONDS) {
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > AUDIO_MAX_DURATION_SECONDS) {
     return null;
   }
   return seconds;

@@ -455,7 +455,7 @@ async function handleAudio(
   env: Env,
   key: string,
 ): Promise<Response> {
-  const rangeHeader = method === "GET" ? request.headers.get("range") : null;
+  const rangeHeader = request.headers.get("range");
 
   if (rangeHeader === null) {
     let object: R2Object | R2ObjectBody | null;
@@ -491,6 +491,18 @@ async function handleAudio(
       ...MEDIA_HEADERS,
       "accept-ranges": "bytes",
       "content-range": `bytes */${size}`,
+    });
+  }
+
+  if (method === "HEAD") {
+    return new Response(null, {
+      status: 206,
+      headers: {
+        ...objectHeaders("audio/mp4", head),
+        "accept-ranges": "bytes",
+        "content-length": String(range.length),
+        "content-range": `bytes ${range.offset}-${range.end}/${size}`,
+      },
     });
   }
 
