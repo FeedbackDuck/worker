@@ -30,6 +30,15 @@ describe("parseMp4Duration", () => {
     expect(parseMp4Duration(buildMp4({ timescale: 1000, duration: 32001 }))).toBeNull();
   });
 
+  it("rejects a duration under 1 second", () => {
+    expect(parseMp4Duration(buildMp4({ timescale: 1000, duration: 500 }))).toBeNull();
+    expect(parseMp4Duration(buildMp4({ timescale: 1000, duration: 1 }))).toBeNull();
+  });
+
+  it("accepts exactly 1 second", () => {
+    expect(parseMp4Duration(buildMp4({ timescale: 1000, duration: 1000 }))).toBeCloseTo(1);
+  });
+
   it("rejects a zero duration", () => {
     expect(parseMp4Duration(buildMp4({ duration: 0 }))).toBeNull();
   });

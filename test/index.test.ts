@@ -1068,6 +1068,48 @@ describe("screenshots", () => {
     expect(r2.deletes).toHaveLength(0);
     expect(r2.objects.size).toBe(1);
   });
+
+  it("does not leak a second video object on 401 retry", async () => {
+    let issueCalls = 0;
+    const mock = createFetchMock((url, init) => {
+      const path = url.pathname;
+      if (INSTALLATION_PATH.test(path)) {
+        return jsonResponse(200, { id: 42 });
+      }
+      if (TOKEN_PATH.test(path)) {
+        return jsonResponse(200, {
+          token: "ghs_fresh",
+          expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        });
+      }
+      if ((init.method ?? "GET") === "GET" && REPO_PATH.test(path)) {
+        return jsonResponse(200, { private: true });
+      }
+      if (init.method === "POST" && ISSUES_PATH.test(path)) {
+        issueCalls += 1;
+        if (issueCalls === 1) {
+          return jsonResponse(401, { message: "Bad credentials" });
+        }
+        return jsonResponse(201, { number: 7, html_url: ISSUE_HTML_URL, labels: [] });
+      }
+      return jsonResponse(200, []);
+    });
+
+    const r2 = createR2Mock();
+    const response = await sendReport(
+      sampleBody(),
+      [videoPart(buildMp4({ timescale: 1000, duration: 24000 }))],
+      {},
+      fakeEnv(true, true, r2.bucket),
+      mock.fetchImpl,
+    );
+
+    expect(response.status).toBe(201);
+    expect(issueCalls).toBe(2);
+    expect(r2.puts).toHaveLength(1);
+    expect(r2.deletes).toHaveLength(0);
+    expect([...r2.objects.keys()][0]).toMatch(/^video\/[0-9a-f]+\.mp4$/);
+  });
 });
 
 describe("voice notes", () => {

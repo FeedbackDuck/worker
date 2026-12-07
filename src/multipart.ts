@@ -179,15 +179,17 @@ export async function parseMultipart(request: Request): Promise<MultipartResult>
       continue;
     }
 
-    if (mediaType !== "video/mp4") {
-      return { ok: false, status: 400, error: "invalid:video" };
+    if (allowed === "video") {
+      if (mediaType !== "video/mp4") {
+        return { ok: false, status: 400, error: "invalid:video" };
+      }
+      const seconds = parseMp4Duration(bytes);
+      if (seconds === null) {
+        return { ok: false, status: 400, error: "invalid:video" };
+      }
+      video = bytes;
+      videoSeconds = seconds;
     }
-    const seconds = parseMp4Duration(bytes);
-    if (seconds === null) {
-      return { ok: false, status: 400, error: "invalid:video" };
-    }
-    video = bytes;
-    videoSeconds = seconds;
   }
 
   if (reportText === undefined) {

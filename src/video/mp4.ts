@@ -3,7 +3,15 @@
 // `avc1` (H.264) sample entry, and reads the duration from `mvhd`.
 // It does not decode video.
 
-import { type Box, findChildBox, readBox, readMvhdSeconds, readType, readU32 } from "../iso/bmff";
+import {
+  type Box,
+  findChildBox,
+  findMoov,
+  readBox,
+  readMvhdSeconds,
+  readType,
+  readU32,
+} from "../iso/bmff";
 
 export const VIDEO_MAX_BYTES = 4194304;
 export const VIDEO_MAX_DURATION_SECONDS = 32;
@@ -65,25 +73,10 @@ function hasAvc1Track(bytes: Uint8Array, moov: Box): boolean {
   return false;
 }
 
-function findMoov(bytes: Uint8Array): Box | null {
-  let pos = 0;
-  while (pos < bytes.length) {
-    const box = readBox(bytes, pos, bytes.length);
-    if (box === null) {
-      return null;
-    }
-    if (box.type === "moov") {
-      return box;
-    }
-    pos += box.size;
-  }
-  return null;
-}
-
 /**
  * Return the duration in seconds for a valid H.264 .mp4 screen video, or null
  * when the bytes fail any check: size cap, `ftyp` box, box layout, bounds,
- * `avc1` sample entry, timescale, or a duration over 32 seconds.
+ * `avc1` sample entry, timescale, or a duration outside 1 to 32 seconds.
  */
 export function parseMp4Duration(bytes: Uint8Array): number | null {
   if (bytes.length < 12 || bytes.length > VIDEO_MAX_BYTES || !hasFtyp(bytes)) {
@@ -101,7 +94,7 @@ export function parseMp4Duration(bytes: Uint8Array): number | null {
   }
 
   const seconds = readMvhdSeconds(bytes, mvhd);
-  if (seconds === null || seconds > VIDEO_MAX_DURATION_SECONDS) {
+  if (seconds === null || seconds < 1 || seconds > VIDEO_MAX_DURATION_SECONDS) {
     return null;
   }
   return seconds;

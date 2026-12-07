@@ -143,3 +143,19 @@ export function readMvhdSeconds(bytes: Uint8Array, box: Box): number | null {
   }
   return null;
 }
+
+/** Return the first top-level `moov` box, or null. */
+export function findMoov(bytes: Uint8Array): Box | null {
+  let pos = 0;
+  while (pos < bytes.length) {
+    const box = readBox(bytes, pos, bytes.length);
+    if (box === null) {
+      return null;
+    }
+    if (box.type === "moov") {
+      return box;
+    }
+    pos += box.size;
+  }
+  return null;
+}
