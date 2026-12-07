@@ -11,7 +11,7 @@ import {
 } from "./fixtures";
 
 function expectError(body: unknown, hasAudio = false): string {
-  const result = parseReport(body, { hasAudio });
+  const result = parseReport(body, { hasAudio, hasVideo: false });
   if (result.ok) {
     throw new Error("expected a validation error");
   }
@@ -19,12 +19,12 @@ function expectError(body: unknown, hasAudio = false): string {
 }
 
 function accept(body: unknown, hasAudio = false): boolean {
-  return parseReport(body, { hasAudio }).ok;
+  return parseReport(body, { hasAudio, hasVideo: false }).ok;
 }
 
 describe("parseReport accepts valid reports", () => {
   it("accepts the full contract example", () => {
-    const result = parseReport(base(), { hasAudio: false });
+    const result = parseReport(base(), { hasAudio: false, hasVideo: false });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value.appId).toBe("my-app-ios");
@@ -39,7 +39,7 @@ describe("parseReport accepts valid reports", () => {
   it("accepts a body without optional title and email", () => {
     const body = omit("title");
     delete body.email;
-    const result = parseReport(body, { hasAudio: false });
+    const result = parseReport(body, { hasAudio: false, hasVideo: false });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value.title).toBeUndefined();
@@ -60,21 +60,28 @@ describe("parseReport accepts valid reports", () => {
   });
 
   it("trims the message", () => {
-    const result = parseReport(withField("message", "  hello  "), { hasAudio: false });
+    const result = parseReport(withField("message", "  hello  "), {
+      hasAudio: false,
+      hasVideo: false,
+    });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value.message).toBe("hello");
     }
   });
 
-  it("accepts an empty message only when audio is present", () => {
+  it("accepts an empty message only when audio or video is present", () => {
     expect(accept(withField("message", ""), true)).toBe(true);
+    expect(parseReport(withField("message", ""), { hasAudio: false, hasVideo: true }).ok).toBe(
+      true,
+    );
+    expect(parseReport(withField("message", ""), { hasAudio: true, hasVideo: true }).ok).toBe(true);
     expect(expectError(withField("message", ""), false)).toBe("invalid:message");
     expect(expectError(withField("message", "   "), false)).toBe("invalid:message");
   });
 
   it("keeps a dictated flag when it is a boolean", () => {
-    const result = parseReport(withField("dictated", true), { hasAudio: false });
+    const result = parseReport(withField("dictated", true), { hasAudio: false, hasVideo: false });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.value.dictated).toBe(true);
@@ -99,7 +106,7 @@ describe("parseReport accepts valid reports", () => {
 describe("parseReport rejects bad shapes", () => {
   it("rejects null, arrays, strings, numbers, and booleans", () => {
     for (const value of [null, [], "text", 12, true]) {
-      expect(parseReport(value, { hasAudio: false }).ok).toBe(false);
+      expect(parseReport(value, { hasAudio: false, hasVideo: false }).ok).toBe(false);
     }
   });
 
@@ -127,7 +134,7 @@ describe("parseReport rejects bad shapes", () => {
     const body = JSON.parse(
       '{"v":2,"appId":"a","reportId":"x","installId":"y","type":"bug","message":"m","diagnostics":{},"__proto__":{"polluted":true}}',
     );
-    expect(parseReport(body, { hasAudio: false }).ok).toBe(false);
+    expect(parseReport(body, { hasAudio: false, hasVideo: false }).ok).toBe(false);
   });
 });
 
@@ -195,7 +202,7 @@ const invalidBodies: Row[] = [
 
 describe("parseReport rejects each invalid field", () => {
   it.each(invalidBodies)("rejects %s", (_name, body) => {
-    expect(parseReport(body, { hasAudio: false }).ok).toBe(false);
+    expect(parseReport(body, { hasAudio: false, hasVideo: false }).ok).toBe(false);
   });
 
   it("returns a field error for a missing required field", () => {

@@ -63,3 +63,7 @@ export function screenshotPart(bytes: Uint8Array, contentType = "image/jpeg"): P
 export function audioPart(bytes: Uint8Array, contentType = "audio/mp4"): PartInput {
   return { name: "audio", value: bytes, filename: "note.m4a", contentType };
 }
+
+export function videoPart(bytes: Uint8Array, contentType = "video/mp4"): PartInput {
+  return { name: "video", value: bytes, filename: "clip.mp4", contentType };
+}

@@ -18,6 +18,7 @@ const ALLOW = "POST, OPTIONS";
 const IMAGE_ALLOW = "GET, HEAD";
 const SCREENSHOT_PATH = /^\/v2\/s\/([0-9a-f]{32})\.jpg$/;
 const AUDIO_PATH = /^\/v2\/a\/([0-9a-f]{32})\.m4a$/;
+const VIDEO_PATH = /^\/v2\/v\/([0-9a-f]{32})\.mp4$/;
 
 const MEDIA_HEADERS = {
   "x-content-type-options": "nosniff",
@@ -40,6 +41,8 @@ type Media = {
   screenshot: Uint8Array | undefined;
   audio: Uint8Array | undefined;
   audioSeconds: number | undefined;
+  video: Uint8Array | undefined;
+  videoSeconds: number | undefined;
 };
 
 type UploadedMedia = {
@@ -53,6 +56,8 @@ type MediaState = {
   screenshotFailed: boolean;
   audio: UploadedMedia | null;
   audioFailed: boolean;
+  video: UploadedMedia | null;
+  videoFailed: boolean;
 };
 
 // A public repository stores nothing, so a report with no text has no body.
@@ -147,6 +152,34 @@ async function putAudio(
   }
 }
 
+async function putVideo(
+  env: Env,
+  report: FeedbackV2,
+  bytes: Uint8Array,
+  state: MediaState,
+): Promise<void> {
+  if (state.video !== null || state.videoFailed) {
+    return;
+  }
+  const origin = mediaOrigin(env.MEDIA_BASE_URL);
+  if (origin === null) {
+    state.videoFailed = true;
+    return;
+  }
+
+  const hex = randomHex16();
+  const key = `video/${hex}.mp4`;
+  try {
+    await env.SHOTS.put(key, bytes, {
+      httpMetadata: { contentType: "video/mp4" },
+      customMetadata: { appId: report.appId, reportId: report.reportId },
+    });
+    state.video = { key, url: `${origin}/v2/v/${hex}.mp4` };
+  } catch {
+    state.videoFailed = true;
+  }
+}
+
 // One attempt: token, visibility, optional R2 uploads, issue. Throws on any failure.
 async function fileIssue(
   env: Env,
@@ -177,6 +210,9 @@ async function fileIssue(
     if (media.audio !== undefined) {
       await putAudio(env, report, media.audio, state);
     }
+    if (media.video !== undefined) {
+      await putVideo(env, report, media.video, state);
+    }
   }
 
   const draft = formatIssue(report, {
@@ -186,6 +222,9 @@ async function fileIssue(
     audioUrl: isPrivate ? state.audio?.url : undefined,
     audioUnavailable: isPrivate && media.audio !== undefined && state.audioFailed,
     audioSeconds: media.audioSeconds,
+    videoUrl: isPrivate ? state.video?.url : undefined,
+    videoUnavailable: isPrivate && media.video !== undefined && state.videoFailed,
+    videoSeconds: media.videoSeconds,
   });
   const issue = await createIssue(token, target.owner, target.repo, draft, fetchImpl);
   return { isPrivate, htmlUrl: issue.htmlUrl };
@@ -201,7 +240,7 @@ async function deleteQuietly(env: Env, key: string): Promise<void> {
 
 // A revoked or stale cached token gets 401. Evict it and try once more without
 // uploading a second R2 object. Delete the objects only when GitHub definitely
-// rejected the issue. The 180-day lifecycle rule covers the other cases.
+// rejected the issue. The 90-day lifecycle rule covers the other cases.
 async function fileIssueWithRetry(
   env: Env,
   target: Target,
@@ -214,6 +253,8 @@ async function fileIssueWithRetry(
     screenshotFailed: false,
     audio: null,
     audioFailed: false,
+    video: null,
+    videoFailed: false,
   };
 
   try {
@@ -233,6 +274,9 @@ async function fileIssueWithRetry(
       }
       if (state.audio !== null) {
         await deleteQuietly(env, state.audio.key);
+      }
+      if (state.video !== null) {
+        await deleteQuietly(env, state.video.key);
       }
     }
     throw error;
@@ -263,7 +307,10 @@ export async function handleFeedback(
     return errorJson(400, "invalid_json", earlyCors(request));
   }
 
-  const result = parseReport(payload, { hasAudio: parsed.value.audio !== undefined });
+  const result = parseReport(payload, {
+    hasAudio: parsed.value.audio !== undefined,
+    hasVideo: parsed.value.video !== undefined,
+  });
   if (!result.ok) {
     return errorJson(400, result.error, earlyCors(request));
   }
@@ -273,6 +320,8 @@ export async function handleFeedback(
     screenshot: parsed.value.screenshot,
     audio: parsed.value.audio,
     audioSeconds: parsed.value.audioSeconds,
+    video: parsed.value.video,
+    videoSeconds: parsed.value.videoSeconds,
   };
   const { appId, installId, reportId } = report;
 
@@ -449,11 +498,12 @@ function parseRange(value: string, size: number): ByteRange | null {
   return { offset: start, end: capped, length: capped - start + 1 };
 }
 
-async function handleAudio(
+async function handleMediaRange(
   method: "GET" | "HEAD",
   request: Request,
   env: Env,
   key: string,
+  contentType: string,
 ): Promise<Response> {
   const rangeHeader = request.headers.get("range");
 
@@ -467,7 +517,7 @@ async function handleAudio(
     if (object === null) {
       return errorJson(404, "not_found");
     }
-    const headers = { ...objectHeaders("audio/mp4", object), "accept-ranges": "bytes" };
+    const headers = { ...objectHeaders(contentType, object), "accept-ranges": "bytes" };
     if (method === "HEAD" || !("body" in object)) {
       return new Response(null, { status: 200, headers });
     }
@@ -498,7 +548,7 @@ async function handleAudio(
     return new Response(null, {
       status: 206,
       headers: {
-        ...objectHeaders("audio/mp4", head),
+        ...objectHeaders(contentType, head),
         "accept-ranges": "bytes",
         "content-length": String(range.length),
         "content-range": `bytes ${range.offset}-${range.end}/${size}`,
@@ -519,7 +569,7 @@ async function handleAudio(
   }
 
   const headers = {
-    ...objectHeaders("audio/mp4", object),
+    ...objectHeaders(contentType, object),
     "accept-ranges": "bytes",
     "content-length": String(range.length),
     "content-range": `bytes ${range.offset}-${range.end}/${size}`,
@@ -552,7 +602,19 @@ export default {
       if (hex === undefined) {
         return errorJson(404, "not_found");
       }
-      return handleAudio(request.method, request, env, `voice/${hex}.m4a`);
+      return handleMediaRange(request.method, request, env, `voice/${hex}.m4a`, "audio/mp4");
+    }
+
+    const videoMatch = VIDEO_PATH.exec(pathname);
+    if (videoMatch !== null) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorJson(405, "method_not_allowed", { allow: IMAGE_ALLOW });
+      }
+      const hex = videoMatch[1];
+      if (hex === undefined) {
+        return errorJson(404, "not_found");
+      }
+      return handleMediaRange(request.method, request, env, `video/${hex}.mp4`, "video/mp4");
     }
 
     if (pathname !== "/v2/feedback") {

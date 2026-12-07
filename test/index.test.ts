@@ -3,6 +3,7 @@ import type { AppEntry, AppLookup } from "../src/apps";
 import type { Env } from "../src/env";
 import { clearTokenCache } from "../src/github/app-auth";
 import worker, { handleFeedback, handlePreflight } from "../src/index";
+import { MAX_BODY_BYTES } from "../src/multipart";
 import { base, validInstallId, validReportId } from "./fixtures";
 import {
   createFetchMock,
@@ -12,12 +13,14 @@ import {
 } from "./helpers/github";
 import { buildTinyJpeg } from "./helpers/jpeg";
 import { buildM4a } from "./helpers/m4a";
+import { buildMp4 } from "./helpers/mp4";
 import {
   audioPart,
   buildMultipart,
   type PartInput,
   reportPart,
   screenshotPart,
+  videoPart,
 } from "./helpers/multipart";
 import { createR2Mock } from "./helpers/r2";
 
@@ -298,13 +301,13 @@ describe("POST /v2/feedback contract", () => {
     expect((await readJson(response)).error).toBe("missing:report");
   });
 
-  it("returns 413 from the content-length header above the 1200000 byte cap", async () => {
+  it("returns 413 from the content-length header above the body cap", async () => {
     const response = await worker.fetch(
       new Request(`${URL_BASE}${PATH}`, {
         method: "POST",
         headers: {
           "content-type": "multipart/form-data; boundary=x",
-          "content-length": "1200001",
+          "content-length": String(MAX_BODY_BYTES + 1),
         },
         body: "x",
       }),
@@ -319,7 +322,7 @@ describe("POST /v2/feedback contract", () => {
     body.message = "m".repeat(17000);
     const { body: bytes, contentType } = buildMultipart([reportPart(body)]);
     expect(bytes.byteLength).toBeGreaterThan(16384);
-    expect(bytes.byteLength).toBeLessThan(1200000);
+    expect(bytes.byteLength).toBeLessThan(MAX_BODY_BYTES);
     const response = await sendReport(body);
     expect(response.status).toBe(413);
     expect(contentType).toContain("multipart/form-data");
@@ -340,12 +343,12 @@ describe("POST /v2/feedback contract", () => {
     expect(response.status).toBe(201);
   });
 
-  it("returns 413 for a chunked body over 1200000 bytes with no Content-Length", async () => {
+  it("returns 413 for a chunked body over the body cap with no Content-Length", async () => {
     const chunk = new TextEncoder().encode("x".repeat(4096));
     let sent = 0;
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
-        if (sent >= 300) {
+        if (sent >= 1400) {
           controller.close();
           return;
         }
@@ -363,7 +366,12 @@ describe("POST /v2/feedback contract", () => {
     const response = await handleFeedback(request, fakeEnv(), undefined, defaultGithub());
     expect(response.status).toBe(413);
     // The reader stops at the cap, before the last chunk.
-    expect(sent).toBeLessThan(300);
+    expect(sent).toBeLessThan(1400);
+  });
+
+  it("computes the body cap from the part caps", () => {
+    expect(MAX_BODY_BYTES).toBe(460800 + 524288 + 4194304 + 65536);
+    expect(MAX_BODY_BYTES).toBe(5244928);
   });
 });
 
@@ -405,6 +413,20 @@ describe("binary parts", () => {
     const response = await sendReport(sampleBody(), [audioPart(bytes, type)]);
     expect(response.status).toBe(400);
     expect(await readJson(response)).toEqual({ ok: false, error: "invalid:audio" });
+  });
+
+  it.each([
+    ["hevc sample entry", buildMp4({ codec: "hvc1" }), "video/mp4"],
+    ["wrong ftyp", buildMp4({ ftypType: "free" }), "video/mp4"],
+    ["40 s", buildMp4({ timescale: 1000, duration: 40000 }), "video/mp4"],
+    ["over 4194304 bytes", buildMp4({ padTo: 4194305 }), "video/mp4"],
+    ["wrong part type", buildMp4(), "video/quicktime"],
+    ["empty bytes", new Uint8Array(0), "video/mp4"],
+    ["garbage bytes", new TextEncoder().encode("not-an-mp4"), "video/mp4"],
+  ])("returns 400 invalid:video for %s", async (_name, bytes, type) => {
+    const response = await sendReport(sampleBody(), [videoPart(bytes, type)]);
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:video" });
   });
 });
 
@@ -1146,6 +1168,136 @@ describe("voice notes", () => {
   });
 });
 
+describe("screen videos", () => {
+  it("stores the video in R2 and links it from /v2/v/", async () => {
+    const video = buildMp4({ timescale: 1000, duration: 24000 });
+    const r2 = createR2Mock();
+    const mock = githubMock({ isPrivate: true });
+    const response = await sendReport(
+      sampleBody(),
+      [videoPart(video)],
+      {},
+      fakeEnv(true, true, r2.bucket),
+      mock.fetchImpl,
+    );
+
+    expect(response.status).toBe(201);
+    expect(r2.puts).toHaveLength(1);
+    const put = r2.puts[0];
+    expect(put?.key).toMatch(/^video\/[0-9a-f]{32}\.mp4$/);
+    expect(put?.bytes).toEqual(video);
+    expect(put?.httpMetadata).toEqual({ contentType: "video/mp4" });
+    expect(put?.customMetadata).toEqual({ appId: APP_ID, reportId: validReportId });
+
+    const hex = put?.key.slice("video/".length, -".mp4".length);
+    const body = issueBody(mock);
+    expect(body).toContain(
+      `\u{1F3AC} [Screen video (0:24)](https://feedback.example.com/v2/v/${hex}.mp4)`,
+    );
+    expect(body).toMatch(/expires \d{4}-\d{2}-\d{2}/);
+  });
+
+  it("drops the video for a public repo without touching R2", async () => {
+    const video = buildMp4();
+    const r2 = createR2Mock();
+    const mock = githubMock({ isPrivate: false });
+    const response = await sendReport(
+      sampleBody(),
+      [videoPart(video)],
+      {},
+      fakeEnv(true, true, r2.bucket),
+      mock.fetchImpl,
+    );
+
+    expect(response.status).toBe(201);
+    expect(r2.puts).toHaveLength(0);
+    expect(r2.objects.size).toBe(0);
+    expect(issueBody(mock)).not.toContain("Screen video");
+  });
+
+  it("accepts a video-only report and uses the video title", async () => {
+    const video = buildMp4({ timescale: 1000, duration: 24000 });
+    const mock = githubMock({ isPrivate: true });
+    const body = sampleBody();
+    body.message = "";
+    delete body.title;
+    const response = await sendReport(body, [videoPart(video)], {}, fakeEnv(), mock.fetchImpl);
+
+    expect(response.status).toBe(201);
+    expect(issueTitle(mock)).toBe("Bug: Screen video (0:24)");
+  });
+
+  it("keeps the voice note title when a voice note and a video exist", async () => {
+    const mock = githubMock({ isPrivate: true });
+    const body = sampleBody();
+    body.message = "";
+    delete body.title;
+    const response = await sendReport(
+      body,
+      [audioPart(buildM4a({ timescale: 1000, duration: 65000 })), videoPart(buildMp4())],
+      {},
+      fakeEnv(),
+      mock.fetchImpl,
+    );
+
+    expect(response.status).toBe(201);
+    expect(issueTitle(mock)).toBe("Bug: Voice note (1:05)");
+  });
+
+  it("rejects a video-only report for a public repo without storing anything", async () => {
+    const r2 = createR2Mock();
+    const mock = githubMock({ isPrivate: false });
+    const body = sampleBody();
+    body.message = "";
+    delete body.title;
+    const response = await sendReport(
+      body,
+      [videoPart(buildMp4())],
+      {},
+      fakeEnv(true, true, r2.bucket),
+      mock.fetchImpl,
+    );
+
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:message" });
+    expect(r2.puts).toHaveLength(0);
+  });
+
+  it("files the issue without the video when the video R2 put fails", async () => {
+    const r2 = createR2Mock({ failPutFor: (key) => key.startsWith("video/") });
+    const mock = githubMock({ isPrivate: true });
+    const response = await sendReport(
+      sampleBody(),
+      [videoPart(buildMp4())],
+      {},
+      fakeEnv(true, true, r2.bucket),
+      mock.fetchImpl,
+    );
+
+    expect(response.status).toBe(201);
+    const body = issueBody(mock);
+    expect(body).toContain("_The app sent a screen video, but it could not be stored._");
+    expect(body).not.toContain("\u{1F3AC}");
+  });
+
+  it("deletes the video object when issue creation fails", async () => {
+    const r2 = createR2Mock();
+    const mock = githubMock({ isPrivate: true, issueStatus: 500 });
+    const response = await sendReport(
+      sampleBody(),
+      [videoPart(buildMp4())],
+      {},
+      fakeEnv(true, true, r2.bucket),
+      mock.fetchImpl,
+    );
+
+    expect(response.status).toBe(502);
+    expect(r2.puts).toHaveLength(1);
+    expect(r2.deletes).toEqual(r2.puts.map((put) => put.key));
+    expect(r2.objects.size).toBe(0);
+  });
+});
+
 describe("GET and HEAD /v2/s/:key.jpg", () => {
   it("serves the stored JPEG with exact security and cache headers on GET", async () => {
     const jpeg = buildTinyJpeg({ width: 200, height: 100 });
@@ -1385,6 +1537,149 @@ describe("GET and HEAD /v2/a/:key.m4a", () => {
       `/v2/a/${HEX}.mp4`,
       `/v2/a/${HEX}`,
       "/v2/a/",
+    ];
+
+    for (const badPath of badPaths) {
+      const response = await worker.fetch(
+        new Request(`${URL_BASE}${badPath}`, { method: "GET" }),
+        fakeEnv(true, true, r2.bucket),
+      );
+      expect(response.status).toBe(404);
+    }
+    expect(r2.gets).toHaveLength(0);
+  });
+});
+
+describe("GET and HEAD /v2/v/:key.mp4", () => {
+  function videoBytes(): Uint8Array {
+    return buildMp4({ padTo: 2000 });
+  }
+
+  async function seeded() {
+    const bytes = videoBytes();
+    const r2 = createR2Mock();
+    await r2.bucket.put(`video/${HEX}.mp4`, bytes, { httpMetadata: { contentType: "video/mp4" } });
+    return { bytes, r2 };
+  }
+
+  it("serves the video with media and security headers on GET", async () => {
+    const { bytes, r2 } = await seeded();
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/v/${HEX}.mp4`, { method: "GET" }),
+      fakeEnv(true, true, r2.bucket),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("video/mp4");
+    expect(response.headers.get("accept-ranges")).toBe("bytes");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("cache-control")).toBe("private, max-age=86400");
+    expect(response.headers.get("content-length")).toBe(String(bytes.byteLength));
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  });
+
+  it("serves headers with an empty body on HEAD", async () => {
+    const { bytes, r2 } = await seeded();
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/v/${HEX}.mp4`, { method: "HEAD" }),
+      fakeEnv(true, true, r2.bucket),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("video/mp4");
+    expect(response.headers.get("content-length")).toBe(String(bytes.byteLength));
+    expect((await response.arrayBuffer()).byteLength).toBe(0);
+    expect(r2.heads).toEqual([`video/${HEX}.mp4`]);
+    expect(r2.gets).toHaveLength(0);
+  });
+
+  it("serves a closed byte range with 206", async () => {
+    const { bytes, r2 } = await seeded();
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/v/${HEX}.mp4`, {
+        method: "GET",
+        headers: { range: "bytes=0-9" },
+      }),
+      fakeEnv(true, true, r2.bucket),
+    );
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-type")).toBe("video/mp4");
+    expect(response.headers.get("content-range")).toBe(`bytes 0-9/${bytes.byteLength}`);
+    expect(response.headers.get("accept-ranges")).toBe("bytes");
+    expect(response.headers.get("content-length")).toBe("10");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes.slice(0, 10));
+  });
+
+  it("serves an open-ended range and a suffix range", async () => {
+    const { bytes, r2 } = await seeded();
+    const open = await worker.fetch(
+      new Request(`${URL_BASE}/v2/v/${HEX}.mp4`, {
+        method: "GET",
+        headers: { range: "bytes=1990-" },
+      }),
+      fakeEnv(true, true, r2.bucket),
+    );
+    expect(open.status).toBe(206);
+    expect(open.headers.get("content-range")).toBe(`bytes 1990-1999/${bytes.byteLength}`);
+    expect(new Uint8Array(await open.arrayBuffer())).toEqual(bytes.slice(1990));
+
+    const suffix = await worker.fetch(
+      new Request(`${URL_BASE}/v2/v/${HEX}.mp4`, {
+        method: "GET",
+        headers: { range: "bytes=-10" },
+      }),
+      fakeEnv(true, true, r2.bucket),
+    );
+    expect(suffix.status).toBe(206);
+    expect(suffix.headers.get("content-range")).toBe(`bytes 1990-1999/${bytes.byteLength}`);
+    expect(new Uint8Array(await suffix.arrayBuffer())).toEqual(bytes.slice(-10));
+  });
+
+  it("returns 416 with a content-range for an unsatisfiable range", async () => {
+    const { bytes, r2 } = await seeded();
+    for (const range of ["bytes=2000-", "bytes=5-1", "bytes=0-1,4-5", "bytes=-0"]) {
+      const response = await worker.fetch(
+        new Request(`${URL_BASE}/v2/v/${HEX}.mp4`, { method: "GET", headers: { range } }),
+        fakeEnv(true, true, r2.bucket),
+      );
+      expect(response.status).toBe(416);
+      expect(response.headers.get("content-range")).toBe(`bytes */${bytes.byteLength}`);
+      expect(response.headers.get("accept-ranges")).toBe("bytes");
+    }
+  });
+
+  it("returns 404 JSON when the video key does not exist", async () => {
+    const response = await worker.fetch(
+      new Request(`${URL_BASE}/v2/v/${HEX}.mp4`, { method: "GET" }),
+      fakeEnv(),
+    );
+    expect(response.status).toBe(404);
+    expect(await readJson(response)).toEqual({ ok: false, error: "not_found" });
+  });
+
+  it("returns 405 with allow GET, HEAD for other methods", async () => {
+    for (const method of ["POST", "PUT", "DELETE", "OPTIONS"]) {
+      const response = await worker.fetch(
+        new Request(`${URL_BASE}/v2/v/${HEX}.mp4`, { method }),
+        fakeEnv(),
+      );
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("GET, HEAD");
+    }
+  });
+
+  it("returns 404 for malformed video paths without querying R2", async () => {
+    const r2 = createR2Mock();
+    const badPaths = [
+      `/v2/v/${HEX.toUpperCase()}.mp4`,
+      `/v2/v/${HEX.slice(0, 31)}.mp4`,
+      `/v2/v/${HEX}.m4a`,
+      `/v2/v/${HEX}`,
+      "/v2/v/",
     ];
 
     for (const badPath of badPaths) {

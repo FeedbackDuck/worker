@@ -1,17 +1,24 @@
 // Multipart parsing for POST /v2/feedback. It caps the body, reads the parts,
 // and validates each binary part before the handler touches R2 or GitHub.
 
-import { parseM4aDuration } from "./audio/m4a";
-import { isScreenshotBytes } from "./contract";
+import { AUDIO_MAX_BYTES, parseM4aDuration } from "./audio/m4a";
+import { isScreenshotBytes, SCREENSHOT_MAX_BYTES } from "./contract";
+import { parseMp4Duration, VIDEO_MAX_BYTES } from "./video/mp4";
 
-export const MAX_BODY_BYTES = 1200000;
 export const REPORT_MAX_BYTES = 16384;
+// The report and the multipart framing share this budget.
+export const FRAMING_MAX_BYTES = 65536;
+// Computed from the part caps, not a fixed number.
+export const MAX_BODY_BYTES =
+  SCREENSHOT_MAX_BYTES + AUDIO_MAX_BYTES + VIDEO_MAX_BYTES + FRAMING_MAX_BYTES;
 
 export type MultipartParts = {
   reportText: string;
   screenshot: Uint8Array | undefined;
   audio: Uint8Array | undefined;
   audioSeconds: number | undefined;
+  video: Uint8Array | undefined;
+  videoSeconds: number | undefined;
 };
 
 export type MultipartResult =
@@ -22,7 +29,7 @@ const TOO_LARGE: MultipartResult = { ok: false, status: 413, error: "payload_too
 const BAD_BODY: MultipartResult = { ok: false, status: 400, error: "invalid_body" };
 const BAD_MULTIPART: MultipartResult = { ok: false, status: 400, error: "invalid_multipart" };
 
-const PART_NAMES = ["report", "screenshot", "audio"] as const;
+const PART_NAMES = ["report", "screenshot", "audio", "video"] as const;
 
 type PartName = (typeof PART_NAMES)[number];
 
@@ -120,6 +127,8 @@ export async function parseMultipart(request: Request): Promise<MultipartResult>
   let screenshot: Uint8Array | undefined;
   let audio: Uint8Array | undefined;
   let audioSeconds: number | undefined;
+  let video: Uint8Array | undefined;
+  let videoSeconds: number | undefined;
 
   for (const [name, value] of form.entries()) {
     const allowed = partName(name);
@@ -157,15 +166,28 @@ export async function parseMultipart(request: Request): Promise<MultipartResult>
       continue;
     }
 
-    if (mediaType !== "audio/mp4") {
-      return { ok: false, status: 400, error: "invalid:audio" };
+    if (allowed === "audio") {
+      if (mediaType !== "audio/mp4") {
+        return { ok: false, status: 400, error: "invalid:audio" };
+      }
+      const seconds = parseM4aDuration(bytes);
+      if (seconds === null) {
+        return { ok: false, status: 400, error: "invalid:audio" };
+      }
+      audio = bytes;
+      audioSeconds = seconds;
+      continue;
     }
-    const seconds = parseM4aDuration(bytes);
+
+    if (mediaType !== "video/mp4") {
+      return { ok: false, status: 400, error: "invalid:video" };
+    }
+    const seconds = parseMp4Duration(bytes);
     if (seconds === null) {
-      return { ok: false, status: 400, error: "invalid:audio" };
+      return { ok: false, status: 400, error: "invalid:video" };
     }
-    audio = bytes;
-    audioSeconds = seconds;
+    video = bytes;
+    videoSeconds = seconds;
   }
 
   if (reportText === undefined) {
@@ -177,6 +199,6 @@ export async function parseMultipart(request: Request): Promise<MultipartResult>
 
   return {
     ok: true,
-    value: { reportText, screenshot, audio, audioSeconds },
+    value: { reportText, screenshot, audio, audioSeconds, video, videoSeconds },
   };
 }

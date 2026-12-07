@@ -29,8 +29,9 @@ export type FeedbackV2 = {
 };
 
 export type ReportOptions = {
-  // An empty message is valid only when the request carries an audio part.
+  // An empty message is valid only when the request carries an audio or video part.
   hasAudio: boolean;
+  hasVideo: boolean;
 };
 
 export type ParseResult = { ok: true; value: FeedbackV2 } | { ok: false; error: string };
@@ -196,7 +197,7 @@ export function parseReport(body: unknown, options: ReportOptions): ParseResult 
   if (charCount(cleanMessage) > MESSAGE_MAX) {
     return { ok: false, error: "invalid:message" };
   }
-  if (cleanMessage.length < 1 && !options.hasAudio) {
+  if (cleanMessage.length < 1 && !options.hasAudio && !options.hasVideo) {
     return { ok: false, error: "invalid:message" };
   }
 
