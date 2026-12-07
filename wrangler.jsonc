@@ -13,7 +13,7 @@
     "enabled": false
   },
   "vars": {
-    // Public HTTPS origin for stored media. The Worker adds /v2/s/ and /v2/a/.
+    // Public HTTPS origin for stored media. The Worker adds /v2/s/, /v2/a/, and /v2/v/.
     "MEDIA_BASE_URL": "https://feedback.example.com"
   },
   "r2_buckets": [
