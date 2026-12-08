@@ -17,22 +17,8 @@ function isSofMarker(marker: number): boolean {
   );
 }
 
-export function parseJpegDimensions(bytes: Uint8Array): JpegDimensions | null {
-  if (bytes.length < 5) {
-    return null;
-  }
-
-  // Must start with SOI (FF D8) followed by a marker prefix (FF).
-  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
-    return null;
-  }
-
-  // Must end with EOI (FF D9).
-  const end = bytes.length - 2;
-  if (bytes[end] !== 0xff || bytes[end + 1] !== 0xd9) {
-    return null;
-  }
-
+// Walk marker segments from offset 2 up to `end` and read the first SOF.
+function walkToSof(bytes: Uint8Array, end: number): JpegDimensions | null {
   let pos = 2;
   while (pos < end) {
     if (bytes[pos] !== 0xff) {
@@ -100,4 +86,39 @@ export function parseJpegDimensions(bytes: Uint8Array): JpegDimensions | null {
   }
 
   return null;
+}
+
+/**
+ * Header-only check for a truncated read: SOI plus the first SOF marker.
+ * It makes no claim about the end of the file, so the caller reads the last
+ * two bytes separately to find EOI.
+ */
+export function parseJpegHeader(bytes: Uint8Array): JpegDimensions | null {
+  if (bytes.length < 5) {
+    return null;
+  }
+  // Must start with SOI (FF D8) followed by a marker prefix (FF).
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+    return null;
+  }
+  return walkToSof(bytes, bytes.length);
+}
+
+export function parseJpegDimensions(bytes: Uint8Array): JpegDimensions | null {
+  if (bytes.length < 5) {
+    return null;
+  }
+
+  // Must start with SOI (FF D8) followed by a marker prefix (FF).
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+    return null;
+  }
+
+  // Must end with EOI (FF D9).
+  const end = bytes.length - 2;
+  if (bytes[end] !== 0xff || bytes[end + 1] !== 0xd9) {
+    return null;
+  }
+
+  return walkToSof(bytes, end);
 }
