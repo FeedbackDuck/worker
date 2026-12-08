@@ -17,6 +17,12 @@ export type Mp4Options = {
   leadWithFreeBox?: boolean;
   // Payload bytes for an `mdat` box between `ftyp` and `moov`, like a phone file.
   mdatBytes?: number;
+  // Top-level `free` boxes between `mdat` and `moov`.
+  freeBoxes?: number;
+  // A top-level `junk` box with a bad declared size, before `moov`.
+  badBoxSize?: number;
+  // A `free` child inside `moov`, to grow `moov` past the cap.
+  moovPadBytes?: number;
   padTo?: number;
 };
 
@@ -96,10 +102,19 @@ export function buildMp4(options: Mp4Options = {}): Uint8Array {
   if ((options.mdatBytes ?? 0) > 0) {
     parts.push(box("mdat", new Uint8Array(options.mdatBytes ?? 0)));
   }
+  for (let index = 0; index < (options.freeBoxes ?? 0); index += 1) {
+    parts.push(box("free", new Uint8Array(4)));
+  }
+  if (options.badBoxSize !== undefined) {
+    parts.push(concat([u32(options.badBoxSize), ascii("junk")]));
+  }
   if (options.omitMoov !== true) {
     const children: Uint8Array[] = [];
     if (options.omitMvhd !== true) {
       children.push(box("mvhd", mvhdPayload(version, timescale, duration)));
+    }
+    if ((options.moovPadBytes ?? 0) > 0) {
+      children.push(box("free", new Uint8Array(options.moovPadBytes ?? 0)));
     }
     if (options.omitTrak !== true) {
       const stsd = options.omitStsd === true ? new Uint8Array(0) : box("stsd", stsdPayload(codec));
