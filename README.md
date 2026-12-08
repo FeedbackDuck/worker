@@ -197,17 +197,17 @@ Existing objects older than 90 days are deleted when the rule changes. Old issue
 
 ### 4. CPU time
 
-Measured on v4.0.0 with `wrangler tail` (top-level `cpuTime`, 2026-12-08):
+Measured with `wrangler tail` (top-level `cpuTime`, 2026-12-08):
 
-| Request | CPU time |
-|---|---|
-| `POST /v2/uploads` | 2 to 7 ms |
-| JSON report, no media | 2 to 3 ms |
-| JSON report, one media file | 3 to 7 ms |
-| JSON report, screenshot + voice note + video | 10 to 21 ms |
-| v3.1.0 multipart report with all three (before) | 35 ms |
+| Request | v4.0.0 | v4.0.1 |
+|---|---|---|
+| `POST /v2/uploads` | 2 to 7 ms | 5 to 11 ms |
+| JSON report, no media | 2 to 3 ms | not measured |
+| JSON report, one media file | 3 to 7 ms | not measured |
+| JSON report, screenshot + voice note + video | 10 to 21 ms | 6 to 15 ms |
+| v3.1.0 multipart report with all three (before) | 35 ms | 35 ms |
 
-Workers Free allows 10 ms of CPU time per request. A report with all three media files can go over it. All test requests completed with outcome `ok`. Work to cut this is tracked in https://github.com/FeedbackDuck/worker/issues/6.
+v4.0.1 checks each media file with 1 to 3 R2 calls (v4.0.0: about 5). Workers Free allows 10 ms of CPU time per request. Some requests still go over it. `/v2/uploads` reads no media, so the rest of the cost is probably the isolate start and the GitHub token. All test requests completed with outcome `ok`. The follow-up is https://github.com/FeedbackDuck/worker/issues/9.
 
 ### 5. The multipart form for older SDKs
 
