@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { FeedbackV2 } from "../../src/contract";
 import {
-  audioExpiryDate,
   BODY_MAX,
+  durationLabel,
   formatIssue,
+  mediaExpiryDate,
   TITLE_MAX,
-  voiceDurationLabel,
 } from "../../src/issue/format";
 import { validBody, validInstallId } from "../fixtures";
 
 const ZWJ = "\u200d";
 const SHOT_URL = "https://feedback.example.com/v2/s/0123456789abcdef0123456789abcdef.jpg";
 const AUDIO_URL = "https://feedback.example.com/v2/a/0123456789abcdef0123456789abcdef.m4a";
+const VIDEO_URL = "https://feedback.example.com/v2/v/0123456789abcdef0123456789abcdef.mp4";
 const NOW = new Date("2026-12-06T12:00:00Z");
 
 function report(patch: Partial<FeedbackV2> = {}): FeedbackV2 {
@@ -28,18 +29,22 @@ function audioOnly(patch: Partial<FeedbackV2> = {}): FeedbackV2 {
   return withoutTitle({ message: "", ...patch });
 }
 
-describe("voiceDurationLabel", () => {
+function videoOnly(patch: Partial<FeedbackV2> = {}): FeedbackV2 {
+  return withoutTitle({ message: "", ...patch });
+}
+
+describe("durationLabel", () => {
   it("rounds up to whole seconds and formats M:SS", () => {
-    expect(voiceDurationLabel(0.2)).toBe("0:01");
-    expect(voiceDurationLabel(10)).toBe("0:10");
-    expect(voiceDurationLabel(65.2)).toBe("1:06");
-    expect(voiceDurationLabel(125)).toBe("2:05");
+    expect(durationLabel(0.2)).toBe("0:01");
+    expect(durationLabel(10)).toBe("0:10");
+    expect(durationLabel(65.2)).toBe("1:06");
+    expect(durationLabel(125)).toBe("2:05");
   });
 });
 
-describe("audioExpiryDate", () => {
-  it("adds 180 days in UTC", () => {
-    expect(audioExpiryDate(NOW)).toBe("2027-06-04");
+describe("mediaExpiryDate", () => {
+  it("adds 90 days in UTC", () => {
+    expect(mediaExpiryDate(NOW)).toBe("2027-03-06");
   });
 });
 
@@ -69,6 +74,20 @@ describe("formatIssue title", () => {
 
   it("uses the voice note duration for an audio-only report", () => {
     const draft = formatIssue(audioOnly({ type: "bug" }), { isPrivate: true, audioSeconds: 65.2 });
+    expect(draft.title).toBe("Bug: Voice note (1:06)");
+  });
+
+  it("uses the video duration for a video-only report", () => {
+    const draft = formatIssue(videoOnly({ type: "bug" }), { isPrivate: true, videoSeconds: 24 });
+    expect(draft.title).toBe("Bug: Screen video (0:24)");
+  });
+
+  it("keeps the voice note title when audio and video exist", () => {
+    const draft = formatIssue(videoOnly({ type: "bug" }), {
+      isPrivate: true,
+      audioSeconds: 65.2,
+      videoSeconds: 24,
+    });
     expect(draft.title).toBe("Bug: Voice note (1:06)");
   });
 
@@ -237,7 +256,7 @@ describe("formatIssue body", () => {
     });
 
     expect(draft.body).toContain(
-      `\u{1F399} [Voice note (1:06)](${AUDIO_URL}) \u2014 expires 2027-06-04`,
+      `\u{1F399} [Voice note (1:06)](${AUDIO_URL}) \u2014 expires 2027-03-06`,
     );
     const msgIdx = draft.body.indexOf("The app closes");
     const audioIdx = draft.body.indexOf("Voice note (1:06)");
@@ -268,5 +287,66 @@ describe("formatIssue body", () => {
 
     expect(draft.body).toContain("_The app sent a voice note, but it could not be stored._");
     expect(draft.body).not.toContain("\u{1F399}");
+  });
+
+  it("adds the video line after the message with the 90-day date", () => {
+    const draft = formatIssue(report(), {
+      isPrivate: true,
+      videoUrl: VIDEO_URL,
+      videoSeconds: 24,
+      now: NOW,
+    });
+
+    expect(draft.body).toContain(
+      `\u{1F3AC} [Screen video (0:24)](${VIDEO_URL}) \u2014 expires 2027-03-06`,
+    );
+    const msgIdx = draft.body.indexOf("The app closes");
+    const videoIdx = draft.body.indexOf("Screen video (0:24)");
+    const ruleIdx = draft.body.indexOf("\n---\n");
+    expect(videoIdx).toBeGreaterThan(msgIdx);
+    expect(ruleIdx).toBeGreaterThan(videoIdx);
+  });
+
+  it("places the video line after the voice line and before the screenshot", () => {
+    const draft = formatIssue(report(), {
+      isPrivate: true,
+      screenshotUrl: SHOT_URL,
+      audioUrl: AUDIO_URL,
+      audioSeconds: 3,
+      videoUrl: VIDEO_URL,
+      videoSeconds: 24,
+      now: NOW,
+    });
+
+    const audioIdx = draft.body.indexOf("Voice note (0:03)");
+    const videoIdx = draft.body.indexOf("Screen video (0:24)");
+    const shotIdx = draft.body.indexOf("**Screenshot**");
+    expect(audioIdx).toBeGreaterThan(-1);
+    expect(videoIdx).toBeGreaterThan(audioIdx);
+    expect(shotIdx).toBeGreaterThan(videoIdx);
+  });
+
+  it("omits the message section for a video-only report", () => {
+    const draft = formatIssue(videoOnly(), {
+      isPrivate: true,
+      videoUrl: VIDEO_URL,
+      videoSeconds: 24,
+      now: NOW,
+    });
+
+    expect(draft.body).not.toContain("The app closes");
+    expect(draft.body).toContain("Screen video (0:24)");
+    expect(draft.body.indexOf("Screen video")).toBeLessThan(draft.body.indexOf("\n---\n"));
+  });
+
+  it("adds a short note when the screen video could not be stored", () => {
+    const draft = formatIssue(videoOnly(), {
+      isPrivate: true,
+      videoUnavailable: true,
+      videoSeconds: 24,
+    });
+
+    expect(draft.body).toContain("_The app sent a screen video, but it could not be stored._");
+    expect(draft.body).not.toContain("\u{1F3AC}");
   });
 });

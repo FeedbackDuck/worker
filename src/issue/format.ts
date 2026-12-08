@@ -7,7 +7,7 @@ import { sanitizeMarkdown, sanitizeTitle } from "./sanitize";
 export const TITLE_MAX = 120;
 export const MESSAGE_TITLE_MAX = 80;
 export const BODY_MAX = 65000;
-export const AUDIO_EXPIRY_DAYS = 180;
+export const MEDIA_EXPIRY_DAYS = 90;
 
 const DAY_MS = 86400000;
 const ELLIPSIS = "\u2026";
@@ -37,6 +37,9 @@ export type IssueOptions = {
   audioUrl?: string | undefined;
   audioUnavailable?: boolean | undefined;
   audioSeconds?: number | undefined;
+  videoUrl?: string | undefined;
+  videoUnavailable?: boolean | undefined;
+  videoSeconds?: number | undefined;
   now?: Date | undefined;
 };
 
@@ -74,19 +77,23 @@ function firstNonEmptyLine(text: string): string {
 }
 
 // Whole seconds, rounded up. 65.2 seconds becomes 1:06.
-export function voiceDurationLabel(seconds: number): string {
+export function durationLabel(seconds: number): string {
   const total = Math.max(1, Math.ceil(seconds));
   const minutes = Math.floor(total / 60);
   const rest = total % 60;
   return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
-// UTC calendar date 180 days after now.
-export function audioExpiryDate(now: Date): string {
-  return new Date(now.getTime() + AUDIO_EXPIRY_DAYS * DAY_MS).toISOString().slice(0, 10);
+// UTC calendar date 90 days after now.
+export function mediaExpiryDate(now: Date): string {
+  return new Date(now.getTime() + MEDIA_EXPIRY_DAYS * DAY_MS).toISOString().slice(0, 10);
 }
 
-function titleFor(report: FeedbackV2, audioSeconds: number | undefined): string {
+function titleFor(
+  report: FeedbackV2,
+  audioSeconds: number | undefined,
+  videoSeconds: number | undefined,
+): string {
   if (report.title !== undefined) {
     const fromTitle = cut(singleLine(sanitizeTitle(report.title)), TITLE_MAX);
     if (fromTitle.length > 0) {
@@ -95,10 +102,13 @@ function titleFor(report: FeedbackV2, audioSeconds: number | undefined): string 
   }
 
   if (report.message.length === 0) {
-    const label =
-      audioSeconds === undefined
-        ? "Voice note"
-        : `Voice note (${voiceDurationLabel(audioSeconds)})`;
+    // The voice note wins when a report carries both media parts.
+    let label = "Voice note";
+    if (audioSeconds !== undefined) {
+      label = `Voice note (${durationLabel(audioSeconds)})`;
+    } else if (videoSeconds !== undefined) {
+      label = `Screen video (${durationLabel(videoSeconds)})`;
+    }
     return cut(`${TYPE_NAME[report.type]}: ${label}`, TITLE_MAX);
   }
 
@@ -131,12 +141,24 @@ function tableFor(report: FeedbackV2): string {
 
 function audioBlockFor(opts: IssueOptions): string {
   if (opts.audioUrl !== undefined && opts.audioSeconds !== undefined) {
-    const label = voiceDurationLabel(opts.audioSeconds);
-    const expires = audioExpiryDate(opts.now ?? new Date());
+    const label = durationLabel(opts.audioSeconds);
+    const expires = mediaExpiryDate(opts.now ?? new Date());
     return `\u{1F399} [Voice note (${label})](${opts.audioUrl}) \u2014 expires ${expires}`;
   }
   if (opts.audioUnavailable === true) {
     return "_The app sent a voice note, but it could not be stored._";
+  }
+  return "";
+}
+
+function videoBlockFor(opts: IssueOptions): string {
+  if (opts.videoUrl !== undefined && opts.videoSeconds !== undefined) {
+    const label = durationLabel(opts.videoSeconds);
+    const expires = mediaExpiryDate(opts.now ?? new Date());
+    return `\u{1F3AC} [Screen video (${label})](${opts.videoUrl}) \u2014 expires ${expires}`;
+  }
+  if (opts.videoUnavailable === true) {
+    return "_The app sent a screen video, but it could not be stored._";
   }
   return "";
 }
@@ -161,8 +183,9 @@ export function formatIssue(report: FeedbackV2, opts: IssueOptions): IssueDraft 
     opts.isPrivate && report.email !== undefined ? `\nContact: \`${report.email}\`\n` : "";
 
   const audioBlock = audioBlockFor(opts);
+  const videoBlock = videoBlockFor(opts);
   const screenshotBlock = screenshotBlockFor(opts);
-  const mediaBlocks = [audioBlock, screenshotBlock]
+  const mediaBlocks = [audioBlock, videoBlock, screenshotBlock]
     .filter((block) => block.length > 0)
     .join("\n\n");
 
@@ -177,12 +200,14 @@ export function formatIssue(report: FeedbackV2, opts: IssueOptions): IssueDraft 
         : `${sliceUtf16Safe(message, Math.max(0, budget - 1))}${ELLIPSIS}`;
   }
 
-  const blocks = [bodyMessage, audioBlock, screenshotBlock].filter((block) => block.length > 0);
+  const blocks = [bodyMessage, audioBlock, videoBlock, screenshotBlock].filter(
+    (block) => block.length > 0,
+  );
   const middle = blocks.join("\n\n");
   const body = `${prefix}${middle}${middle.length > 0 ? "\n\n" : ""}---\n\n${tableFor(report)}\n${contactLine}`;
 
   return {
-    title: titleFor(report, opts.audioSeconds),
+    title: titleFor(report, opts.audioSeconds, opts.videoSeconds),
     body,
     labels: labelsFor(report),
   };

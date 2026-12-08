@@ -4,7 +4,7 @@
 
 A stateless Cloudflare Worker that turns in-app feedback into GitHub issues.
 Apps send one multipart HTTP POST request. The Worker keeps no database.
-GitHub stores all report text. Cloudflare R2 stores private-repo screenshots and voice notes.
+GitHub stores all report text. Cloudflare R2 stores private-repo screenshots, voice notes, and screen videos.
 
 - **Website:** https://feedbackduck.eslamx.com
 - **Mobile SDKs (iOS & Android):** https://github.com/FeedbackDuck/sdk
@@ -26,7 +26,7 @@ The button copies this repository to your GitHub account, creates the R2 bucket 
 1. An app sends `POST /v2/feedback` with a `multipart/form-data` body. The `report` part matches `contract/feedback.v2.schema.json`.
 2. The Worker checks the parts, the `appId` in `apps.json`, and two rate limits.
 3. The Worker signs a GitHub App JWT with WebCrypto and gets an installation token.
-4. The Worker checks the repository `private` flag. It drops `email`, `screenshot`, and `audio` for public repositories.
+4. The Worker checks the repository `private` flag. It drops `email`, `screenshot`, `audio`, and `video` for public repositories.
 5. The Worker creates a labeled GitHub issue and returns `201`. For public repositories, the response also carries `issueUrl`. The SDK shows it as a "View on GitHub" link on the thanks step.
 
 ## Manual deployment
@@ -119,41 +119,46 @@ bunx wrangler secret put GITHUB_APP_PRIVATE_KEY < .github-app.pkcs8.pem
 
 Delete `.github-app.pkcs8.pem` after you save the key in your password manager.
 
-## Screenshots, voice notes, and R2
+## Screenshots, voice notes, screen videos, and R2
 
-`POST /v2/feedback` takes up to three parts:
+`POST /v2/feedback` takes up to four parts:
 
 - `report` (required): JSON text. It matches `contract/feedback.v2.schema.json`. Max 16384 bytes.
 - `screenshot` (optional): raw JPEG data. Decoded size 1 to 460800 bytes. 1 to 2048 pixels per side.
 - `audio` (optional): raw AAC data in an `.m4a` container. Size 1 to 524288 bytes. Duration 1 to 125 seconds.
+- `video` (optional): H.264 data in an `.mp4` container with an `avc1` sample entry. Size 1 to 4194304 bytes. Duration 1 to 32 seconds.
 
-The total request body cap is 1200000 bytes.
+The total request body cap is 5244928 bytes. It is the sum of the part caps plus 65536 bytes for the report and the multipart framing.
 
-For public repositories, the Worker drops the email, the screenshot, and the voice note.
-For private repositories, the Worker writes the JPEG under `shots/` and the voice note under `voice/` in the `SHOTS` R2 bucket.
-It then links both files in the issue.
+For public repositories, the Worker drops the email, the screenshot, the voice note, and the screen video.
+For private repositories, the Worker writes the JPEG under `shots/`, the voice note under `voice/`, and the screen video under `video/` in the `SHOTS` R2 bucket.
+It then links every stored file in the issue.
 
 `GET` and `HEAD` serve stored media:
 
 - `/v2/s/<32-hex>.jpg` returns the JPEG.
 - `/v2/a/<32-hex>.m4a` returns the voice note with `audio/mp4`. It supports single `Range: bytes=` requests, because Safari needs them to play media.
+- `/v2/v/<32-hex>.mp4` returns the screen video with `video/mp4`. It supports the same single `Range: bytes=` requests.
 
-Both paths send `nosniff`, `noindex`, and sandbox CSP headers.
-Configure an R2 bucket lifecycle rule to expire objects after 180 days.
-The rule must cover `voice/` as well as `shots/`. You can also apply it to the whole bucket:
+All media paths send `nosniff`, `noindex`, and sandbox CSP headers.
+Configure an R2 bucket lifecycle rule to expire objects after 90 days.
+The rules must cover `shots/`, `voice/`, and `video/`. You can also apply one rule to the whole bucket:
 
 ```bash
-bunx wrangler r2 bucket lifecycle add feedback-duck-screenshots expire-shots shots/ --expire-days 180
-bunx wrangler r2 bucket lifecycle add feedback-duck-screenshots expire-voice voice/ --expire-days 180
+bunx wrangler r2 bucket lifecycle add feedback-duck-screenshots expire-shots shots/ --expire-days 90
+bunx wrangler r2 bucket lifecycle add feedback-duck-screenshots expire-voice voice/ --expire-days 90
+bunx wrangler r2 bucket lifecycle add feedback-duck-screenshots expire-video video/ --expire-days 90
 ```
+
+Existing objects older than 90 days are deleted when the rule changes. Old issue lines still show their 180-day date.
 
 ## Privacy
 
 - The Worker writes no logs.
 - Workers observability and logpush stay off.
 - The Worker stores no report text.
-- R2 stores only private-repo screenshots and voice notes for 180 days.
-- The Worker drops `email`, `screenshot`, and `audio` for public repositories.
+- R2 stores only private-repo screenshots, voice notes, and screen videos for 90 days.
+- The Worker drops `email`, `screenshot`, `audio`, and `video` for public repositories.
 - The Worker uses `installId` only as a rate-limit key and never writes it to issues.
 
 ## Local development

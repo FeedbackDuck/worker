@@ -9,10 +9,11 @@
 | `report` | yes | `application/json` | 16384 bytes | JSON object. See `feedback.v2.schema.json`. |
 | `screenshot` | no | `image/jpeg` | 460800 bytes | Raw JPEG. 1 to 2048 px per side. Private repos only. |
 | `audio` | no | `audio/mp4` | 524288 bytes | AAC `.m4a` voice note. 1 to 125 s. Private repos only. |
+| `video` | no | `video/mp4` | 4194304 bytes | H.264 `.mp4` screen video with an `avc1` sample entry. 1 to 32 s. Private repos only. |
 
-The total body cap is 1200000 bytes. An unknown part name or a duplicate part returns `400`.
+The total body cap is 5244928 bytes. It is the sum of the part caps plus 65536 bytes for the report and framing. An unknown part name or a duplicate part returns `400`.
 Add `"dictated": true` to the report when the message came from on-device dictation.
-An empty `message` is valid only when the request also carries an `audio` part.
+An empty `message` is valid only when the request also carries an `audio` or `video` part.
 
 ## Request example
 
@@ -20,6 +21,7 @@ An empty `message` is valid only when the request also carries an `audio` part.
 curl -F 'report=<report.json;type=application/json' \
   -F 'screenshot=@shot.jpg;type=image/jpeg' \
   -F 'audio=@note.m4a;type=audio/mp4' \
+  -F 'video=@clip.mp4;type=video/mp4' \
   https://feedback.example.com/v2/feedback
 ```
 
@@ -56,7 +58,7 @@ curl -F 'report=<report.json;type=application/json' \
 | `403` | `{"ok":false,"error":"origin_not_allowed"}` | Browser `Origin` is not listed for this app. |
 | `404` | `{"ok":false,"error":"not_found"}` | Path is not `/v2/feedback`. |
 | `405` | `{"ok":false,"error":"method_not_allowed"}` | Method is not `POST` or `OPTIONS`. |
-| `413` | `{"ok":false,"error":"payload_too_large"}` | Body is over 1200000 bytes or the report part is over 16384 bytes. |
+| `413` | `{"ok":false,"error":"payload_too_large"}` | Body is over 5244928 bytes or the report part is over 16384 bytes. |
 | `415` | `{"ok":false,"error":"unsupported_media_type"}` | Content type is not `multipart/form-data`. |
 | `429` | `{"ok":false,"error":"rate_limited"}` | Limit hit. Header `Retry-After: 60`. |
 | `502` | `{"ok":false,"error":"upstream_failed"}` | GitHub failed. Keep the draft and retry later. |
@@ -67,8 +69,9 @@ curl -F 'report=<report.json;type=application/json' \
 
 - `/v2/s/<32-hex>.jpg` returns a JPEG.
 - `/v2/a/<32-hex>.m4a` returns `audio/mp4`. It supports a single `Range: bytes=` header.
+- `/v2/v/<32-hex>.mp4` returns `video/mp4`. It supports a single `Range: bytes=` header.
 
-Media URLs expire after 180 days. A public repository drops `email`, `screenshot`, and `audio`.
+Media URLs expire after 90 days. A public repository drops `email`, `screenshot`, `audio`, and `video`.
 
 ## Client rules
 

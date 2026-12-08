@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://feedbackduck.eslamx.com/contract/feedback.v2.schema.json",
   "title": "Feedback Duck report part v2",
-  "description": "JSON object in the `report` part of POST /v2/feedback. The multipart request also carries an optional `screenshot` JPEG part and an optional `audio` M4A part. This schema mirrors src/contract.ts. The server rejects unknown keys at the top level and in diagnostics. The server trims message before it checks the 0 to 5000 character limit. An empty message is valid only when the request also carries an audio part.",
+  "description": "JSON object in the `report` part of POST /v2/feedback. The multipart request also carries an optional `screenshot` JPEG part, an optional `audio` M4A part, and an optional `video` MP4 part. This schema mirrors src/contract.ts. The server rejects unknown keys at the top level and in diagnostics. The server trims message before it checks the 0 to 5000 character limit. An empty message is valid only when the request also carries an audio or video part.",
   "type": "object",
   "additionalProperties": false,
   "required": ["v", "appId", "reportId", "installId", "type", "message", "diagnostics"],
@@ -43,7 +43,7 @@
       "type": "string",
       "minLength": 0,
       "maxLength": 5000,
-      "description": "The server trims the value first and then checks the 0 to 5000 character limit. An empty value is valid only when an `audio` part is present."
+      "description": "The server trims the value first and then checks the 0 to 5000 character limit. An empty value is valid only when an `audio` or `video` part is present."
     },
     "email": {
       "type": "string",
