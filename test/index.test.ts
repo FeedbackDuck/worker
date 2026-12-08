@@ -45,8 +45,8 @@ beforeAll(async () => {
   await loadTestPrivateKey();
 });
 
-beforeEach(() => {
-  clearTokenCacheForTests();
+beforeEach(async () => {
+  await clearTokenCacheForTests();
 });
 
 // A mutable copy of a valid report used by handler tests.
@@ -691,6 +691,8 @@ describe("routing", () => {
 });
 
 describe("review regressions", () => {
+  // The shared token cache must lose the rejected token too. If it did not,
+  // the retry would read the shared entry and skip the second mint.
   it("evicts a rejected cached token and retries once on 401", async () => {
     let issueCalls = 0;
     let tokenCalls = 0;
