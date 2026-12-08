@@ -1,16 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { AppEntry, AppLookup } from "../src/apps";
-import type { Env } from "../src/env";
-import { clearTokenCache } from "../src/github/app-auth";
 import worker, { handleFeedback, handlePreflight } from "../src/index";
 import { MAX_BODY_BYTES } from "../src/multipart";
 import { base, validInstallId, validReportId } from "./fixtures";
-import {
-  createFetchMock,
-  type FetchCall,
-  generateTestPrivateKeyPem,
-  jsonResponse,
-} from "./helpers/github";
+import { createFetchMock, jsonResponse } from "./helpers/github";
 import { buildTinyJpeg } from "./helpers/jpeg";
 import { buildM4a } from "./helpers/m4a";
 import { buildMp4 } from "./helpers/mp4";
@@ -23,23 +15,38 @@ import {
   videoPart,
 } from "./helpers/multipart";
 import { createR2Mock } from "./helpers/r2";
-
-const URL_BASE = "https://feedback.example.com";
-const PATH = "/v2/feedback";
-const APP_ID = "my-app";
-const ALLOWED_ORIGIN = "https://app.example.com";
-const INSTALL_KEY = `${APP_ID}:AbCdEfGh0123456789_-`;
-const ISSUE_HTML_URL = "https://github.com/example-org/my-app/issues/7";
-const HEX = "0123456789abcdef0123456789abcdef";
-
-let privateKeyPem = "";
+import {
+  ALLOWED_ORIGIN,
+  APP_ID,
+  clearTokenCacheForTests,
+  defaultGithub,
+  entry,
+  fakeEnv,
+  findCall,
+  githubMock,
+  HEX,
+  INSTALL_KEY,
+  INSTALLATION_PATH,
+  ISSUE_HTML_URL,
+  ISSUES_PATH,
+  issueBody,
+  issueTitle,
+  type LimiterSpy,
+  loadTestPrivateKey,
+  lookupFor,
+  FEEDBACK_PATH as PATH,
+  REPO_PATH,
+  readJson,
+  TOKEN_PATH,
+  URL_BASE,
+} from "./helpers/worker";
 
 beforeAll(async () => {
-  privateKeyPem = await generateTestPrivateKeyPem();
+  await loadTestPrivateKey();
 });
 
 beforeEach(() => {
-  clearTokenCache();
+  clearTokenCacheForTests();
 });
 
 // A mutable copy of a valid report used by handler tests.
@@ -49,105 +56,10 @@ function sampleBody(): ReturnType<typeof base> {
   return body;
 }
 
-type LimiterSpy = {
-  limit: (options: { key: string }) => Promise<{ success: boolean }>;
-  keys: string[];
-};
-
-function createLimiter(result: boolean): LimiterSpy {
-  const keys: string[] = [];
-  return {
-    keys,
-    limit: async (options) => {
-      keys.push(options.key);
-      return { success: result };
-    },
-  };
-}
-
-function fakeEnv(installOk = true, appOk = true, shots: R2Bucket = createR2Mock().bucket): Env {
-  return {
-    RL_INSTALL: createLimiter(installOk),
-    RL_APP: createLimiter(appOk),
-    SHOTS: shots,
-    MEDIA_BASE_URL: "https://feedback.example.com",
-    GITHUB_APP_ID: "123456",
-    GITHUB_APP_PRIVATE_KEY: privateKeyPem,
-  };
-}
-
-function entry(overrides: Partial<AppEntry> = {}): AppEntry {
-  return { repo: "example-org/my-app", enabled: true, origins: [], ...overrides };
-}
-
-function lookupFor(app: AppEntry | undefined): AppLookup {
-  return () => app;
-}
-
-type GithubMockOptions = {
-  isPrivate?: boolean;
-  installationStatus?: number;
-  visibilityStatus?: number;
-  issueStatus?: number;
-};
-
-const INSTALLATION_PATH = /^\/repos\/[^/]+\/[^/]+\/installation$/;
-const TOKEN_PATH = /^\/app\/installations\/\d+\/access_tokens$/;
-const REPO_PATH = /^\/repos\/[^/]+\/[^/]+$/;
-const ISSUES_PATH = /^\/repos\/[^/]+\/[^/]+\/issues$/;
-const LABELS_PATH = /^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/labels$/;
-
-function githubMock(options: GithubMockOptions = {}) {
-  return createFetchMock((url, init) => {
-    const method = init.method ?? "GET";
-    const path = url.pathname;
-
-    if (INSTALLATION_PATH.test(path)) {
-      const status = options.installationStatus ?? 200;
-      return status === 200
-        ? jsonResponse(200, { id: 42 })
-        : jsonResponse(status, { message: "not installed" });
-    }
-    if (TOKEN_PATH.test(path)) {
-      return jsonResponse(200, {
-        token: "ghs_test",
-        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
-      });
-    }
-    if (LABELS_PATH.test(path)) {
-      return jsonResponse(200, []);
-    }
-    if (method === "POST" && ISSUES_PATH.test(path)) {
-      const status = options.issueStatus ?? 201;
-      if (status !== 201) {
-        return jsonResponse(status, { message: "upstream boom" });
-      }
-      const parsed = JSON.parse(String(init.body ?? "{}")) as { labels?: string[] };
-      return jsonResponse(201, {
-        number: 7,
-        html_url: ISSUE_HTML_URL,
-        labels: parsed.labels ?? [],
-      });
-    }
-    if (method === "GET" && REPO_PATH.test(path)) {
-      const status = options.visibilityStatus ?? 200;
-      if (status !== 200) {
-        return jsonResponse(status, { message: "upstream boom" });
-      }
-      return jsonResponse(200, { private: options.isPrivate ?? true });
-    }
-    return jsonResponse(404, { message: "unexpected" });
-  });
-}
-
-function defaultGithub() {
-  return githubMock().fetchImpl;
-}
-
 function send(
   parts: PartInput[],
   init: RequestInit = {},
-  env: Env = fakeEnv(),
+  env: ReturnType<typeof fakeEnv> = fakeEnv(),
   fetchImpl: typeof fetch = defaultGithub(),
 ): Promise<Response> {
   const { body, contentType } = buildMultipart(parts);
@@ -167,39 +79,10 @@ function sendReport(
   report: unknown,
   extra: PartInput[] = [],
   init: RequestInit = {},
-  env: Env = fakeEnv(),
+  env: ReturnType<typeof fakeEnv> = fakeEnv(),
   fetchImpl: typeof fetch = defaultGithub(),
 ): Promise<Response> {
   return send([reportPart(report), ...extra], init, env, fetchImpl);
-}
-
-async function readJson(response: Response): Promise<Record<string, unknown>> {
-  return (await response.json()) as Record<string, unknown>;
-}
-
-function findCall(
-  calls: FetchCall[],
-  predicate: (call: FetchCall) => boolean,
-): FetchCall | undefined {
-  return calls.find(predicate);
-}
-
-function issueBody(mock: ReturnType<typeof createFetchMock>): string {
-  const create = findCall(
-    mock.calls,
-    (call) => call.method === "POST" && ISSUES_PATH.test(new URL(call.url).pathname),
-  );
-  const sent = JSON.parse(create?.body ?? "{}") as { body?: string };
-  return sent.body ?? "";
-}
-
-function issueTitle(mock: ReturnType<typeof createFetchMock>): string {
-  const create = findCall(
-    mock.calls,
-    (call) => call.method === "POST" && ISSUES_PATH.test(new URL(call.url).pathname),
-  );
-  const sent = JSON.parse(create?.body ?? "{}") as { title?: string };
-  return sent.title ?? "";
 }
 
 describe("POST /v2/feedback contract", () => {
@@ -217,11 +100,11 @@ describe("POST /v2/feedback contract", () => {
     expect(response.status).toBe(201);
   });
 
-  it("returns 415 for a JSON body", async () => {
+  it("returns 415 for a text/plain body", async () => {
     const response = await worker.fetch(
       new Request(`${URL_BASE}${PATH}`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "text/plain" },
         body: JSON.stringify(sampleBody()),
       }),
       fakeEnv(),
@@ -370,8 +253,8 @@ describe("POST /v2/feedback contract", () => {
   });
 
   it("computes the body cap from the part caps", () => {
-    expect(MAX_BODY_BYTES).toBe(460800 + 524288 + 4194304 + 65536);
-    expect(MAX_BODY_BYTES).toBe(5244928);
+    expect(MAX_BODY_BYTES).toBe(460800 + 524288 + 65536);
+    expect(MAX_BODY_BYTES).toBe(1050624);
   });
 });
 
@@ -415,18 +298,12 @@ describe("binary parts", () => {
     expect(await readJson(response)).toEqual({ ok: false, error: "invalid:audio" });
   });
 
-  it.each([
-    ["hevc sample entry", buildMp4({ codec: "hvc1" }), "video/mp4"],
-    ["wrong ftyp", buildMp4({ ftypType: "free" }), "video/mp4"],
-    ["40 s", buildMp4({ timescale: 1000, duration: 40000 }), "video/mp4"],
-    ["over 4194304 bytes", buildMp4({ padTo: 4194305 }), "video/mp4"],
-    ["wrong part type", buildMp4(), "video/quicktime"],
-    ["empty bytes", new Uint8Array(0), "video/mp4"],
-    ["garbage bytes", new TextEncoder().encode("not-an-mp4"), "video/mp4"],
-  ])("returns 400 invalid:video for %s", async (_name, bytes, type) => {
-    const response = await sendReport(sampleBody(), [videoPart(bytes, type)]);
+  // v4 removed the multipart video part. A v3.1 client that still sends one gets
+  // a clear error instead of a silent drop.
+  it("returns 400 unknown_part for a video part", async () => {
+    const response = await sendReport(sampleBody(), [videoPart(buildMp4())]);
     expect(response.status).toBe(400);
-    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:video" });
+    expect(await readJson(response)).toEqual({ ok: false, error: "unknown_part" });
   });
 });
 
@@ -901,7 +778,7 @@ describe("screenshots", () => {
     expect(put?.key).toMatch(/^shots\/[0-9a-f]{32}\.jpg$/);
     expect(put?.bytes).toEqual(jpeg);
     expect(put?.httpMetadata).toEqual({ contentType: "image/jpeg" });
-    expect(put?.customMetadata).toEqual({ appId: APP_ID, reportId: validReportId });
+    expect(put?.customMetadata).toEqual({ "app-id": APP_ID, "report-id": validReportId });
 
     const hex = put?.key.slice("shots/".length, -".jpg".length);
     expect(issueBody(mock)).toContain(
@@ -1068,48 +945,6 @@ describe("screenshots", () => {
     expect(r2.deletes).toHaveLength(0);
     expect(r2.objects.size).toBe(1);
   });
-
-  it("does not leak a second video object on 401 retry", async () => {
-    let issueCalls = 0;
-    const mock = createFetchMock((url, init) => {
-      const path = url.pathname;
-      if (INSTALLATION_PATH.test(path)) {
-        return jsonResponse(200, { id: 42 });
-      }
-      if (TOKEN_PATH.test(path)) {
-        return jsonResponse(200, {
-          token: "ghs_fresh",
-          expires_at: new Date(Date.now() + 3_600_000).toISOString(),
-        });
-      }
-      if ((init.method ?? "GET") === "GET" && REPO_PATH.test(path)) {
-        return jsonResponse(200, { private: true });
-      }
-      if (init.method === "POST" && ISSUES_PATH.test(path)) {
-        issueCalls += 1;
-        if (issueCalls === 1) {
-          return jsonResponse(401, { message: "Bad credentials" });
-        }
-        return jsonResponse(201, { number: 7, html_url: ISSUE_HTML_URL, labels: [] });
-      }
-      return jsonResponse(200, []);
-    });
-
-    const r2 = createR2Mock();
-    const response = await sendReport(
-      sampleBody(),
-      [videoPart(buildMp4({ timescale: 1000, duration: 24000 }))],
-      {},
-      fakeEnv(true, true, r2.bucket),
-      mock.fetchImpl,
-    );
-
-    expect(response.status).toBe(201);
-    expect(issueCalls).toBe(2);
-    expect(r2.puts).toHaveLength(1);
-    expect(r2.deletes).toHaveLength(0);
-    expect([...r2.objects.keys()][0]).toMatch(/^video\/[0-9a-f]+\.mp4$/);
-  });
 });
 
 describe("voice notes", () => {
@@ -1206,136 +1041,6 @@ describe("voice notes", () => {
     expect(response.status).toBe(400);
     expect(await readJson(response)).toEqual({ ok: false, error: "invalid:message" });
     expect(r2.puts).toHaveLength(0);
-    expect(r2.objects.size).toBe(0);
-  });
-});
-
-describe("screen videos", () => {
-  it("stores the video in R2 and links it from /v2/v/", async () => {
-    const video = buildMp4({ timescale: 1000, duration: 24000 });
-    const r2 = createR2Mock();
-    const mock = githubMock({ isPrivate: true });
-    const response = await sendReport(
-      sampleBody(),
-      [videoPart(video)],
-      {},
-      fakeEnv(true, true, r2.bucket),
-      mock.fetchImpl,
-    );
-
-    expect(response.status).toBe(201);
-    expect(r2.puts).toHaveLength(1);
-    const put = r2.puts[0];
-    expect(put?.key).toMatch(/^video\/[0-9a-f]{32}\.mp4$/);
-    expect(put?.bytes).toEqual(video);
-    expect(put?.httpMetadata).toEqual({ contentType: "video/mp4" });
-    expect(put?.customMetadata).toEqual({ appId: APP_ID, reportId: validReportId });
-
-    const hex = put?.key.slice("video/".length, -".mp4".length);
-    const body = issueBody(mock);
-    expect(body).toContain(
-      `\u{1F3AC} [Screen video (0:24)](https://feedback.example.com/v2/v/${hex}.mp4)`,
-    );
-    expect(body).toMatch(/expires \d{4}-\d{2}-\d{2}/);
-  });
-
-  it("drops the video for a public repo without touching R2", async () => {
-    const video = buildMp4();
-    const r2 = createR2Mock();
-    const mock = githubMock({ isPrivate: false });
-    const response = await sendReport(
-      sampleBody(),
-      [videoPart(video)],
-      {},
-      fakeEnv(true, true, r2.bucket),
-      mock.fetchImpl,
-    );
-
-    expect(response.status).toBe(201);
-    expect(r2.puts).toHaveLength(0);
-    expect(r2.objects.size).toBe(0);
-    expect(issueBody(mock)).not.toContain("Screen video");
-  });
-
-  it("accepts a video-only report and uses the video title", async () => {
-    const video = buildMp4({ timescale: 1000, duration: 24000 });
-    const mock = githubMock({ isPrivate: true });
-    const body = sampleBody();
-    body.message = "";
-    delete body.title;
-    const response = await sendReport(body, [videoPart(video)], {}, fakeEnv(), mock.fetchImpl);
-
-    expect(response.status).toBe(201);
-    expect(issueTitle(mock)).toBe("Bug: Screen video (0:24)");
-  });
-
-  it("keeps the voice note title when a voice note and a video exist", async () => {
-    const mock = githubMock({ isPrivate: true });
-    const body = sampleBody();
-    body.message = "";
-    delete body.title;
-    const response = await sendReport(
-      body,
-      [audioPart(buildM4a({ timescale: 1000, duration: 65000 })), videoPart(buildMp4())],
-      {},
-      fakeEnv(),
-      mock.fetchImpl,
-    );
-
-    expect(response.status).toBe(201);
-    expect(issueTitle(mock)).toBe("Bug: Voice note (1:05)");
-  });
-
-  it("rejects a video-only report for a public repo without storing anything", async () => {
-    const r2 = createR2Mock();
-    const mock = githubMock({ isPrivate: false });
-    const body = sampleBody();
-    body.message = "";
-    delete body.title;
-    const response = await sendReport(
-      body,
-      [videoPart(buildMp4())],
-      {},
-      fakeEnv(true, true, r2.bucket),
-      mock.fetchImpl,
-    );
-
-    expect(response.status).toBe(400);
-    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:message" });
-    expect(r2.puts).toHaveLength(0);
-  });
-
-  it("files the issue without the video when the video R2 put fails", async () => {
-    const r2 = createR2Mock({ failPutFor: (key) => key.startsWith("video/") });
-    const mock = githubMock({ isPrivate: true });
-    const response = await sendReport(
-      sampleBody(),
-      [videoPart(buildMp4())],
-      {},
-      fakeEnv(true, true, r2.bucket),
-      mock.fetchImpl,
-    );
-
-    expect(response.status).toBe(201);
-    const body = issueBody(mock);
-    expect(body).toContain("_The app sent a screen video, but it could not be stored._");
-    expect(body).not.toContain("\u{1F3AC}");
-  });
-
-  it("deletes the video object when issue creation fails", async () => {
-    const r2 = createR2Mock();
-    const mock = githubMock({ isPrivate: true, issueStatus: 500 });
-    const response = await sendReport(
-      sampleBody(),
-      [videoPart(buildMp4())],
-      {},
-      fakeEnv(true, true, r2.bucket),
-      mock.fetchImpl,
-    );
-
-    expect(response.status).toBe(502);
-    expect(r2.puts).toHaveLength(1);
-    expect(r2.deletes).toEqual(r2.puts.map((put) => put.key));
     expect(r2.objects.size).toBe(0);
   });
 });

@@ -226,3 +226,66 @@ describe("parseReport counts code points", () => {
     expect(accept(withField("message", "\u{1F600}".repeat(5001)))).toBe(false);
   });
 });
+
+describe("parseReport media IDs", () => {
+  const SHOT = "11111111111111111111111111111111";
+  const AUDIO = "22222222222222222222222222222222";
+  const VIDEO = "33333333333333333333333333333333";
+
+  function withMedia(media: Record<string, unknown>): DraftBody {
+    return { ...base(), media };
+  }
+
+  it("accepts one ID per kind", () => {
+    const result = parseReport(withMedia({ screenshot: SHOT, audio: AUDIO, video: VIDEO }), {
+      hasAudio: false,
+      hasVideo: false,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.media).toEqual({ screenshot: SHOT, audio: AUDIO, video: VIDEO });
+    }
+  });
+
+  it("leaves media undefined when the key is absent", () => {
+    const result = parseReport(base(), { hasAudio: false, hasVideo: false });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.media).toBeUndefined();
+    }
+  });
+
+  it("allows an empty message when media.audio is present", () => {
+    const body: DraftBody = { ...withMedia({ audio: AUDIO }), message: "" };
+    expect(parseReport(body, { hasAudio: false, hasVideo: false }).ok).toBe(true);
+  });
+
+  it("allows an empty message when media.video is present", () => {
+    const body: DraftBody = { ...withMedia({ video: VIDEO }), message: "" };
+    expect(parseReport(body, { hasAudio: false, hasVideo: false }).ok).toBe(true);
+  });
+
+  it("rejects an empty message when media holds no audio or video", () => {
+    const body: DraftBody = { ...withMedia({ screenshot: SHOT }), message: "" };
+    expect(expectError(body)).toBe("invalid:message");
+  });
+
+  it("rejects an unknown media key", () => {
+    expect(expectError(withMedia({ log: SHOT }))).toBe("unknown_key:media.log");
+  });
+
+  it("rejects a media ID with the wrong shape", () => {
+    expect(expectError(withMedia({ audio: "xyz" }))).toBe("invalid:media.audio");
+    expect(expectError(withMedia({ screenshot: "ABCDEF0123456789ABCDEF0123456789" }))).toBe(
+      "invalid:media.screenshot",
+    );
+    expect(expectError(withMedia({ video: 12 }))).toBe("invalid:media.video");
+  });
+
+  it("rejects a media value that is not an object", () => {
+    expect(expectError(withMedia(null as unknown as Record<string, unknown>))).toBe(
+      "invalid:media",
+    );
+    expect(expectError(withMedia({}))).toBe("invalid:media");
+  });
+});

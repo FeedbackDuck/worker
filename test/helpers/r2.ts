@@ -29,6 +29,8 @@ export type R2Mock = {
   objects: Map<string, StoredShot>;
   puts: StoredShot[];
   gets: string[];
+  // Every range request, so a test can prove a read stayed small.
+  ranges: RangeRequest[];
   heads: string[];
   deletes: string[];
 };
@@ -62,6 +64,7 @@ export function createR2Mock(options: R2MockOptions = {}): R2Mock {
   const objects = new Map<string, StoredShot>();
   const puts: StoredShot[] = [];
   const gets: string[] = [];
+  const ranges: RangeRequest[] = [];
   const heads: string[] = [];
   const deletes: string[] = [];
 
@@ -119,6 +122,9 @@ export function createR2Mock(options: R2MockOptions = {}): R2Mock {
       let bodyBytes = entry.bytes;
       let range: { offset: number; length: number } | undefined;
       const requested = getOptions?.range;
+      if (requested !== undefined) {
+        ranges.push(requested);
+      }
       if (
         requested !== undefined &&
         typeof requested.offset === "number" &&
@@ -126,6 +132,10 @@ export function createR2Mock(options: R2MockOptions = {}): R2Mock {
       ) {
         range = { offset: requested.offset, length: requested.length };
         bodyBytes = entry.bytes.slice(range.offset, range.offset + range.length);
+      } else if (requested !== undefined && typeof requested.suffix === "number") {
+        const suffix = Math.min(requested.suffix, entry.bytes.byteLength);
+        range = { offset: entry.bytes.byteLength - suffix, length: suffix };
+        bodyBytes = entry.bytes.slice(range.offset);
       }
 
       return {
@@ -136,6 +146,9 @@ export function createR2Mock(options: R2MockOptions = {}): R2Mock {
         httpMetadata: entry.httpMetadata,
         customMetadata: entry.customMetadata,
         body: streamFromBytes(bodyBytes),
+        async arrayBuffer() {
+          return bodyBytes.slice().buffer;
+        },
       };
     },
 
@@ -153,5 +166,5 @@ export function createR2Mock(options: R2MockOptions = {}): R2Mock {
     },
   } as unknown as R2Bucket;
 
-  return { bucket, objects, puts, gets, heads, deletes };
+  return { bucket, objects, puts, gets, ranges, heads, deletes };
 }
