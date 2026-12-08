@@ -291,20 +291,25 @@ describe("getInstallationToken", () => {
 type FakeCache = {
   storage: SharedTokenCacheStorage;
   entries: Map<string, Response>;
+  matches: { count: number };
 };
 
 // The in-memory fake mirrors the Cache API: a GET key, a Response value, and
 // no error on a missing entry.
 function fakeCache(): FakeCache {
   const entries = new Map<string, Response>();
+  const matches = { count: 0 };
   const cache: SharedTokenCache = {
-    match: async (key) => entries.get(key)?.clone(),
+    match: async (key) => {
+      matches.count += 1;
+      return entries.get(key)?.clone();
+    },
     put: async (key, response) => {
       entries.set(key, response.clone());
     },
     delete: async (key) => entries.delete(key),
   };
-  return { storage: { open: async () => cache }, entries };
+  return { storage: { open: async () => cache }, entries, matches };
 }
 
 function throwingCache(): SharedTokenCacheStorage {
@@ -317,7 +322,7 @@ function throwingCache(): SharedTokenCacheStorage {
 }
 
 // A fake whose put waits for release(). It simulates a deferred cache write.
-function deferredCache(): FakeCache & { release: () => void } {
+function deferredCache(): Omit<FakeCache, "matches"> & { release: () => void } {
   const entries = new Map<string, Response>();
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => {
@@ -669,6 +674,70 @@ describe("shared token cache", () => {
     await evicting;
 
     expect(cache.entries.size).toBe(0);
+  });
+
+  it("keeps a shared hit in memory, so the next call skips the cache", async () => {
+    const cache = fakeCache();
+    const { fetchImpl, calls } = tokenMock(["ghs_shared_token"], () => 10 * 60_000);
+    const opts = {
+      appId: "123456",
+      privateKeyPem,
+      owner: OWNER,
+      repo: REPO,
+      fetchImpl,
+      cacheStorage: cache.storage,
+    };
+
+    await getInstallationToken({ ...opts, nowMs: NOW_MS });
+    clearTokenCache();
+    expect(await getInstallationToken({ ...opts, nowMs: NOW_MS + 1_000 })).toBe("ghs_shared_token");
+    const matchesAfterHit = cache.matches.count;
+    expect(await getInstallationToken({ ...opts, nowMs: NOW_MS + 2_000 })).toBe("ghs_shared_token");
+    expect(cache.matches.count).toBe(matchesAfterHit);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("does not decrypt a body copied to the key of another repo", async () => {
+    const cache = fakeCache();
+    const { fetchImpl } = tokenMock(["ghs_repo_a_token"], () => 10 * 60_000);
+    await getInstallationToken({
+      appId: "123456",
+      privateKeyPem,
+      owner: OWNER,
+      repo: REPO,
+      fetchImpl,
+      nowMs: NOW_MS,
+      cacheStorage: cache.storage,
+    });
+    const bodyA = storedResponse(cache.entries);
+
+    const otherRepo = `${REPO}-b`;
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(`123456:${OWNER}/${otherRepo}`),
+    );
+    const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    cache.entries.set(`https://fd-token.invalid/v1/${hex}`, bodyA.clone());
+    clearTokenCache();
+
+    const minted = createFetchMock((url) => {
+      if (url.endsWith(`/repos/${OWNER}/${otherRepo}/installation`)) {
+        return jsonResponse(200, { id: INSTALLATION_ID });
+      }
+      return tokenBody("ghs_repo_b_token", NOW_MS + 10 * 60_000);
+    });
+    expect(
+      await getInstallationToken({
+        appId: "123456",
+        privateKeyPem,
+        owner: OWNER,
+        repo: otherRepo,
+        fetchImpl: minted.fetchImpl,
+        nowMs: NOW_MS + 1_000,
+        cacheStorage: cache.storage,
+      }),
+    ).toBe("ghs_repo_b_token");
+    expect(minted.calls).toHaveLength(2);
   });
 
   it("does not fail when the cache throws on evict", async () => {

@@ -74,7 +74,6 @@ export type EvictInstallationTokenOptions = {
   appId: string;
   owner: string;
   repo: string;
-  waitUntil?: WaitUntil | undefined;
   cacheStorage?: SharedTokenCacheStorage | undefined;
 };
 
@@ -95,12 +94,10 @@ export async function evictInstallationToken(opts: EvictInstallationTokenOptions
     await pending.catch(() => undefined);
   }
 
-  const removal = dropSharedEntry(entry);
-  if (opts.waitUntil !== undefined) {
-    opts.waitUntil(removal);
-    return;
-  }
-  await removal;
+  // Always await: the 401 retry reads the cache right after this call.
+  // A deferred put from another isolate can still land after the delete.
+  // The next request then gets one 401 and evicts again (accepted, worker#9).
+  await dropSharedEntry(entry);
 }
 
 export type GetInstallationTokenOptions = {
