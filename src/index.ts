@@ -147,7 +147,14 @@ async function prepareMediaKind(
   if (id !== undefined) {
     const check = await checkMediaObject(env.SHOTS, kind, id, report.appId, report.reportId);
     if (!check.ok) {
-      await deleteQuietly(env, mediaKey(kind, id));
+      // The report fails as a whole. Delete every file it names, so a retry
+      // with new uploads leaves no orphans.
+      for (const other of MEDIA_KINDS) {
+        const otherId = media.ids[other];
+        if (otherId !== undefined) {
+          await deleteQuietly(env, mediaKey(other, otherId));
+        }
+      }
       throw new MediaError(check.error);
     }
     if (origin === null) {
@@ -494,17 +501,17 @@ export async function handleUploads(
     return errorJson(500, "repo_not_configured", cors);
   }
 
+  // No token, no upload link. There is no fallback to a Worker upload.
+  const config = presignConfig(env);
+  if (config === null) {
+    return errorJson(503, "uploads_not_configured", cors);
+  }
+
   if (!(await checkUploadLimit(env, appId, installId))) {
     return errorJson(429, "rate_limited", {
       ...cors,
       "retry-after": RETRY_AFTER_SECONDS,
     });
-  }
-
-  // No token, no upload link. There is no fallback to a Worker upload.
-  const config = presignConfig(env);
-  if (config === null) {
-    return errorJson(503, "uploads_not_configured", cors);
   }
 
   // Upload links exist for private repositories only.

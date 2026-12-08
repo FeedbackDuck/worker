@@ -188,6 +188,30 @@ describe("POST /v2/feedback with JSON and media IDs", () => {
     expect(await readJson(response)).toEqual({ ok: false, error: "invalid:audio" });
   });
 
+  it("deletes every file of the report when one check fails", async () => {
+    const r2 = createR2Mock();
+    await seed(r2, "screenshot", SHOT_ID, buildTinyJpeg({ width: 320, height: 240 }));
+    await seed(r2, "audio", AUDIO_ID, buildM4a({ timescale: 1000, duration: 65000 }));
+    await seed(r2, "video", VIDEO_ID, new Uint8Array([0, 0, 0, 8, 0x6a, 0x75, 0x6e, 0x6b]));
+    const response = await sendJson(
+      jsonReport({ screenshot: SHOT_ID, audio: AUDIO_ID, video: VIDEO_ID }),
+      fakeEnv(true, true, r2.bucket),
+    );
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:video" });
+    expect(r2.objects.size).toBe(0);
+  });
+
+  it("accepts an upper-case reportId and binds it in lower case", async () => {
+    const r2 = createR2Mock();
+    await seed(r2, "screenshot", SHOT_ID, buildTinyJpeg({ width: 320, height: 240 }));
+    const body = jsonReport({ screenshot: SHOT_ID });
+    body.reportId = validReportId.toUpperCase();
+    const response = await sendJson(body, fakeEnv(true, true, r2.bucket));
+    expect(response.status).toBe(201);
+    expect(await readJson(response)).toEqual({ ok: true, reportId: validReportId });
+  });
+
   it("returns 400 invalid:screenshot for a JPEG without EOI", async () => {
     const jpeg = buildTinyJpeg({ width: 100, height: 100 });
     const r2 = createR2Mock();

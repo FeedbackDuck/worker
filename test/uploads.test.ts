@@ -315,6 +315,28 @@ describe("POST /v2/uploads", () => {
     }
   });
 
+  it("returns 503 for a malformed R2_ACCOUNT_ID", async () => {
+    for (const bad of [
+      "ABCDEF0123456789abcdef0123456789",
+      "abc",
+      "0123456789abcdef0123456789abcdef/x",
+    ]) {
+      const env = fakeEnv();
+      env.R2_ACCOUNT_ID = bad;
+      const response = await post(uploadBody(ONE_SHOT), { env });
+      expect(response.status).toBe(503);
+    }
+  });
+
+  it("returns 503 before it spends the upload limit", async () => {
+    const env = fakeEnv();
+    delete env.R2_ACCESS_KEY_ID;
+    env.RL_UPLOAD = createLimiter(true);
+    const response = await post(uploadBody(ONE_SHOT), { env });
+    expect(response.status).toBe(503);
+    expect((env.RL_UPLOAD as LimiterSpy).keys).toEqual([]);
+  });
+
   it("returns 429 with retry-after when the upload limit fails", async () => {
     const env = fakeEnv();
     env.RL_UPLOAD = createLimiter(false);

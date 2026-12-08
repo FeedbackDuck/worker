@@ -148,7 +148,9 @@ export function parseIdentity(
   ) {
     return { ok: false, error: "invalid:installId" };
   }
-  return { ok: true, value: { appId, reportId, installId } };
+  // The pattern is case-insensitive. Store one form so the R2 metadata binding
+  // compares the same string on upload and on report.
+  return { ok: true, value: { appId, reportId: reportId.toLowerCase(), installId } };
 }
 
 export type MediaIdsResult =

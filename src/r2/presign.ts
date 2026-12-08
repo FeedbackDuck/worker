@@ -6,6 +6,9 @@ import { AwsClient } from "aws4fetch";
 import type { MediaKind } from "../contract";
 import { mediaKey, specFor } from "../media/limits";
 
+// A Cloudflare account ID is 32 lowercase hex. A typo must give 503, not a wrong host.
+const ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/;
+
 export const UPLOAD_URL_TTL_SECONDS = 900;
 
 export type PresignConfig = {
@@ -101,7 +104,7 @@ export function presignConfig(
   const secretAccessKey = values.R2_SECRET_ACCESS_KEY;
   if (
     typeof accountId !== "string" ||
-    accountId.length === 0 ||
+    !ACCOUNT_ID_PATTERN.test(accountId) ||
     typeof bucket !== "string" ||
     bucket.length === 0 ||
     typeof accessKeyId !== "string" ||
