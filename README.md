@@ -199,17 +199,17 @@ Existing objects older than 90 days are deleted when the rule changes. Old issue
 
 Measured with `wrangler tail` (top-level `cpuTime`, 2026-12-08):
 
-| Request | v4.0.0 | v4.0.1 |
-|---|---|---|
-| `POST /v2/uploads` | 2 to 7 ms | 5 to 11 ms |
-| JSON report, no media | 2 to 3 ms | not measured |
-| JSON report, one media file | 3 to 7 ms | not measured |
-| JSON report, screenshot + voice note + video | 10 to 21 ms | 6 to 15 ms |
-| v3.1.0 multipart report with all three (before) | 35 ms | 35 ms |
+| Request | v4.0.0 | v4.0.1 | v4.0.2 |
+|---|---|---|---|
+| `POST /v2/uploads` | 2 to 7 ms | 5 to 11 ms | 2 to 7 ms |
+| JSON report, no media | 2 to 3 ms | not measured | not measured |
+| JSON report, one media file | 3 to 7 ms | not measured | not measured |
+| JSON report, screenshot + voice note + video | 10 to 21 ms | 6 to 15 ms | 6 to 12 ms |
+| v3.1.0 multipart report with all three (before) | 35 ms | 35 ms | 35 ms |
 
-v4.0.1 checks each media file with 1 to 3 R2 calls (v4.0.0: about 5). Workers Free allows 10 ms of CPU time per request. Some requests still go over it. `/v2/uploads` reads no media, so the rest of the cost is probably the isolate start and the GitHub token. All test requests completed with outcome `ok`. The follow-up is https://github.com/FeedbackDuck/worker/issues/9.
+v4.0.1 checks each media file with 1 to 3 R2 calls (v4.0.0: about 5). v4.0.2 shares the GitHub token through the Cache API, so the token import and two GitHub calls happen once per data center. The Cache API only works on a custom domain, so keep the route from [Add a custom domain](#4-add-a-custom-domain).
 
-v4.0.2 shares the GitHub token through the Cache API, so the token import and two GitHub calls happen once per data center. The Cache API only works on a custom domain, so keep the route from [Add a custom domain](#4-add-a-custom-domain).
+Workers Free allows 10 ms of CPU time per request. In 7 live runs on v4.0.2, all 7 `/v2/uploads` requests stayed at or under 7 ms, 4 of 7 three-media reports stayed at 6 to 8 ms, and 3 hit 11 to 12 ms. All requests completed with outcome `ok`.
 
 ### 5. The multipart form for older SDKs
 
