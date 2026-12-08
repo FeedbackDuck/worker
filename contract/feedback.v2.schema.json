@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://feedbackduck.eslamx.com/contract/feedback.v2.schema.json",
   "title": "Feedback Duck report part v2",
-  "description": "JSON object in the `report` part of POST /v2/feedback. The multipart request also carries an optional `screenshot` JPEG part, an optional `audio` M4A part, and an optional `video` MP4 part. This schema mirrors src/contract.ts. The server rejects unknown keys at the top level and in diagnostics. The server trims message before it checks the 0 to 5000 character limit. An empty message is valid only when the request also carries an audio or video part.",
+  "description": "JSON report for POST /v2/feedback. Send it with `application/json`, or in the `report` part of a `multipart/form-data` body that also carries an optional `screenshot` JPEG part and an optional `audio` M4A part. This schema mirrors src/contract.ts. The server rejects unknown keys at the top level, in `media`, and in diagnostics. The server trims message before it checks the 0 to 5000 character limit. An empty message is valid only when the request also carries an audio or video file: an `audio` or `video` multipart part, or a `media.audio` or `media.video` ID.",
   "type": "object",
   "additionalProperties": false,
   "required": ["v", "appId", "reportId", "installId", "type", "message", "diagnostics"],
@@ -82,6 +82,29 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 35
+        }
+      }
+    },
+    "media": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Optional media IDs from POST /v2/uploads. The server checks each R2 object, then deletes it and returns 400 when it is missing or invalid. Public repositories ignore the IDs. A video ID lets an empty message pass.",
+      "properties": {
+        "screenshot": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "ID of an uploaded JPEG under shots/."
+        },
+        "audio": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "ID of an uploaded M4A under voice/."
+        },
+        "video": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "ID of an uploaded MP4 under video/."
         }
       }
     }

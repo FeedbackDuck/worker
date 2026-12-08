@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedbackduck.eslamx.com/contract/uploads.v2.schema.json",
+  "title": "Feedback Duck upload request v2",
+  "description": "Request body for POST /v2/uploads with `application/json`. The response carries one write-once presigned PUT URL per file. The client PUTs each file straight to R2, then sends POST /v2/feedback with the IDs from those URLs. This schema mirrors src/uploads.ts. The server rejects unknown keys at the top level and inside each file. The body cap is 16384 bytes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "appId", "installId", "reportId", "files"],
+  "properties": {
+    "v": {
+      "const": 2,
+      "description": "Contract version. Must be 2."
+    },
+    "appId": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z0-9-]+$",
+      "description": "Public allowlist key from apps.json."
+    },
+    "reportId": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+      "description": "UUID v4 for the report that will name these files. The server signs it into every URL and checks it again on the report."
+    },
+    "installId": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Random 16 bytes in base64url form. It is a rate-limit key only."
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "description": "One entry per file. At most one entry per kind. A second entry with the same kind returns 400 `duplicate:<kind>`.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "size", "type"],
+        "properties": {
+          "kind": {
+            "enum": ["screenshot", "audio", "video"],
+            "description": "Media kind. It decides the R2 key prefix and the serve route."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Exact byte length. The server signs it into `content-length`, so a different size fails the PUT with 403."
+          },
+          "type": {
+            "type": "string",
+            "description": "Exact content type. The server signs it into `content-type`, so a different type fails the PUT with 403."
+          }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "kind": { "const": "screenshot" } } },
+            "then": {
+              "properties": {
+                "type": { "const": "image/jpeg" },
+                "size": { "maximum": 460800 }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "kind": { "const": "audio" } } },
+            "then": {
+              "properties": {
+                "type": { "const": "audio/mp4" },
+                "size": { "maximum": 524288 }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "kind": { "const": "video" } } },
+            "then": {
+              "properties": {
+                "type": { "const": "video/mp4" },
+                "size": { "maximum": 4194304 }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

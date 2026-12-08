@@ -2,6 +2,31 @@
 
 All notable changes to this project are in this file.
 
+## 4.0.0 — 2026-12-08
+
+This release is a breaking change for clients that send a `video` part.
+
+### Breaking
+
+- `POST /v2/feedback` no longer accepts a `video` multipart part. A `video` part returns `400 unknown_part`. Use `POST /v2/uploads` and the JSON report form to send a screen video.
+
+### Added
+
+- `POST /v2/uploads`. It returns one write-once presigned PUT URL per file: `screenshot`, `audio`, and `video`. The client PUTs each file straight to R2, so the media bytes never pass through the Worker. A full v3.1 report used 35 ms CPU on the Free plan limit of 10 ms.
+- `application/json` form of `POST /v2/feedback`. It carries the report plus optional `media` IDs. The Worker checks each object with `head()` and small range reads, then deletes an object that fails.
+- Rate limit `RL_UPLOAD` (namespace `1003`, 3 requests per 60 seconds per install).
+- `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`. Without the API token, `/v2/uploads` returns `503 uploads_not_configured`.
+- Runtime dependency `aws4fetch` `1.0.20`. It is the only runtime dependency.
+- `contract/uploads.v2.schema.json` and the `media` field in `contract/feedback.v2.schema.json`.
+- `SHOT=`, `AUDIO=`, and `VIDEO=` upload mode in `scripts/smoke.sh`.
+
+### Changed
+
+- `MAX_BODY_BYTES` is 1050624 bytes for the multipart form: the screenshot and audio caps plus 65536 bytes of framing.
+- R2 custom metadata keys are `app-id` and `report-id`, the same names that a presigned PUT receives.
+- The issue line for a JSON report takes the duration from the stored file, never from the client.
+- Cleanup after a failed issue call deletes only the objects that the Worker wrote. A client's uploaded file stays for its next try.
+
 ## 3.1.0 — 2026-12-07
 
 Additive release. Older SDKs work unchanged.
