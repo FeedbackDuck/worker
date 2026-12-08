@@ -32,6 +32,7 @@ export type DraftBody = {
   message?: unknown;
   email?: unknown;
   dictated?: unknown;
+  media?: Record<string, unknown>;
   diagnostics?: {
     platform?: unknown;
     osVersion?: unknown;

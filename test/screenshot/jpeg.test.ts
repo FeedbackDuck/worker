@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseJpegDimensions } from "../../src/screenshot/jpeg";
+import { parseJpegDimensions, parseJpegHeader } from "../../src/screenshot/jpeg";
 import { buildTinyJpeg } from "../helpers/jpeg";
 
 describe("parseJpegDimensions", () => {
@@ -75,5 +75,26 @@ describe("parseJpegDimensions", () => {
     expect(
       parseJpegDimensions(new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0x00, 0x02, 0xff, 0xd9])),
     ).toBeNull();
+  });
+});
+
+describe("parseJpegHeader", () => {
+  it("reads dimensions from a truncated header window", () => {
+    const jpeg = buildTinyJpeg({ width: 640, height: 480, targetBytes: 48 });
+    const window = jpeg.slice(0, 64);
+    expect(parseJpegHeader(window)).toEqual({ width: 640, height: 480 });
+  });
+
+  it("rejects bytes without SOI or without SOF", () => {
+    expect(parseJpegHeader(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBeNull();
+    expect(
+      parseJpegHeader(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00])),
+    ).toBeNull();
+  });
+
+  it("does not require EOI, which the caller reads separately", () => {
+    const jpeg = buildTinyJpeg({ width: 10, height: 10 });
+    expect(parseJpegHeader(jpeg.slice(0, jpeg.byteLength - 2))).toEqual({ width: 10, height: 10 });
+    expect(parseJpegDimensions(jpeg.slice(0, jpeg.byteLength - 2))).toBeNull();
   });
 });

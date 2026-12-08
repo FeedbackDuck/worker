@@ -1,5 +1,6 @@
 import { type AppLookup, isKnownOrigin, lookupApp } from "./apps";
-import { type FeedbackV2, parseReport } from "./contract";
+import { decodeText, readCappedBody } from "./body";
+import { type FeedbackV2, MEDIA_KINDS, type MediaKind, parseReport } from "./contract";
 import type { Env } from "./env";
 import { evictInstallationToken, getInstallationToken } from "./github/app-auth";
 import { createIssue, GitHubApiError, getRepoVisibility } from "./github/issues";
@@ -9,13 +10,19 @@ import {
   originAllowed,
   preflightResponse,
 } from "./guard/cors";
-import { checkLimits, RETRY_AFTER_SECONDS } from "./guard/rate-limit";
-import { errorJson, json } from "./http";
+import { checkLimits, checkUploadLimit, RETRY_AFTER_SECONDS } from "./guard/rate-limit";
+import { errorJson, isJsonContentType, json } from "./http";
 import { formatIssue } from "./issue/format";
-import { isMultipartContentType, parseMultipart } from "./multipart";
+import { mediaHref, mediaKey, specFor } from "./media/limits";
+import { checkMediaObject } from "./media/verify";
+import { isMultipartContentType, parseMultipart, REPORT_MAX_BYTES } from "./multipart";
+import { presignConfig, presignUpload } from "./r2/presign";
+import { parseUploadsRequest, UPLOADS_MAX_BYTES } from "./uploads";
 
 const ALLOW = "POST, OPTIONS";
 const IMAGE_ALLOW = "GET, HEAD";
+const UPLOADS_PATH = "/v2/uploads";
+const FEEDBACK_PATH = "/v2/feedback";
 const SCREENSHOT_PATH = /^\/v2\/s\/([0-9a-f]{32})\.jpg$/;
 const AUDIO_PATH = /^\/v2\/a\/([0-9a-f]{32})\.m4a$/;
 const VIDEO_PATH = /^\/v2\/v\/([0-9a-f]{32})\.mp4$/;
@@ -37,31 +44,44 @@ function earlyCors(request: Request): Record<string, string> {
 
 type Target = { owner: string; repo: string };
 
+// Media arrives in one of two shapes. The multipart path carries bytes that
+// the Worker stores. The JSON path carries R2 IDs that the client uploaded.
 type Media = {
-  screenshot: Uint8Array | undefined;
-  audio: Uint8Array | undefined;
-  audioSeconds: number | undefined;
-  video: Uint8Array | undefined;
-  videoSeconds: number | undefined;
+  bytes: Partial<Record<MediaKind, Uint8Array>>;
+  ids: Partial<Record<MediaKind, string>>;
+  // Durations that the multipart path already read from the file.
+  seconds: Partial<Record<MediaKind, number>>;
 };
 
-type UploadedMedia = {
+type StoredMedia = {
   key: string;
   url: string;
+  seconds?: number;
 };
 
-// "current": object in R2. "failed": R2 put threw, file the issue without it.
+// "stored": an R2 object with a URL. "failed": the store step failed, so the
+// issue still goes out without the file. "uploaded" marks the objects that
+// this Worker wrote, so cleanup never deletes a client's upload.
 type MediaState = {
-  screenshot: UploadedMedia | null;
-  screenshotFailed: boolean;
-  audio: UploadedMedia | null;
-  audioFailed: boolean;
-  video: UploadedMedia | null;
-  videoFailed: boolean;
+  stored: Partial<Record<MediaKind, StoredMedia>>;
+  failed: Partial<Record<MediaKind, true>>;
+  uploaded: Partial<Record<MediaKind, true>>;
 };
 
 // A public repository stores nothing, so a report with no text has no body.
 class PublicEmptyMessageError extends Error {}
+
+// An uploaded object is missing, holds the wrong media, or belongs to another
+// report. The handler turns this into 400.
+class MediaError extends Error {
+  readonly error: string;
+
+  constructor(error: string) {
+    super(error);
+    this.name = "MediaError";
+    this.error = error;
+  }
+}
 
 function randomHex16(): string {
   const raw = crypto.getRandomValues(new Uint8Array(16));
@@ -95,92 +115,89 @@ function isDefiniteRejection(error: unknown): boolean {
   );
 }
 
-async function putScreenshot(
-  env: Env,
-  report: FeedbackV2,
-  bytes: Uint8Array,
-  state: MediaState,
-): Promise<void> {
-  if (state.screenshot !== null || state.screenshotFailed) {
-    return;
-  }
-  const origin = mediaOrigin(env.MEDIA_BASE_URL);
-  if (origin === null) {
-    state.screenshotFailed = true;
-    return;
-  }
+function withSeconds(media: StoredMedia, seconds: number | undefined): StoredMedia {
+  return seconds === undefined ? media : { ...media, seconds };
+}
 
-  const hex = randomHex16();
-  const key = `shots/${hex}.jpg`;
+async function deleteQuietly(env: Env, key: string): Promise<void> {
   try {
-    await env.SHOTS.put(key, bytes, {
-      httpMetadata: { contentType: "image/jpeg" },
-      customMetadata: { appId: report.appId, reportId: report.reportId },
-    });
-    state.screenshot = { key, url: `${origin}/v2/s/${hex}.jpg` };
+    await env.SHOTS.delete(key);
   } catch {
-    // R2 is down. The text still matters more: file the issue without the image.
-    state.screenshotFailed = true;
+    // Best-effort cleanup: ignore delete failures.
   }
 }
 
-async function putAudio(
+// One kind at a time. The second call in an attempt does nothing, so the 401
+// retry never uploads or reads the same file twice.
+async function prepareMediaKind(
   env: Env,
   report: FeedbackV2,
-  bytes: Uint8Array,
+  kind: MediaKind,
+  media: Media,
   state: MediaState,
 ): Promise<void> {
-  if (state.audio !== null || state.audioFailed) {
-    return;
-  }
-  const origin = mediaOrigin(env.MEDIA_BASE_URL);
-  if (origin === null) {
-    state.audioFailed = true;
+  if (state.stored[kind] !== undefined || state.failed[kind] === true) {
     return;
   }
 
-  const hex = randomHex16();
-  const key = `voice/${hex}.m4a`;
+  const origin = mediaOrigin(env.MEDIA_BASE_URL);
+  const id = media.ids[kind];
+
+  // JSON report: the object is already in R2. Check it before the issue.
+  if (id !== undefined) {
+    const check = await checkMediaObject(env.SHOTS, kind, id, report.appId, report.reportId);
+    if (!check.ok) {
+      // The report fails as a whole. Delete every file it names, so a retry
+      // with new uploads leaves no orphans.
+      for (const other of MEDIA_KINDS) {
+        const otherId = media.ids[other];
+        if (otherId !== undefined) {
+          await deleteQuietly(env, mediaKey(other, otherId));
+        }
+      }
+      throw new MediaError(check.error);
+    }
+    if (origin === null) {
+      state.failed[kind] = true;
+      return;
+    }
+    const seconds = check.seconds ?? media.seconds[kind];
+    state.stored[kind] = withSeconds(
+      { key: mediaKey(kind, id), url: mediaHref(origin, kind, id) },
+      seconds,
+    );
+    return;
+  }
+
+  // Multipart: the Worker still holds the bytes and stores them.
+  const bytes = media.bytes[kind];
+  if (bytes === undefined) {
+    return;
+  }
+  if (origin === null) {
+    state.failed[kind] = true;
+    return;
+  }
+
+  const newId = randomHex16();
+  const key = mediaKey(kind, newId);
   try {
     await env.SHOTS.put(key, bytes, {
-      httpMetadata: { contentType: "audio/mp4" },
-      customMetadata: { appId: report.appId, reportId: report.reportId },
+      httpMetadata: { contentType: specFor(kind).contentType },
+      customMetadata: { "app-id": report.appId, "report-id": report.reportId },
     });
-    state.audio = { key, url: `${origin}/v2/a/${hex}.m4a` };
+    state.stored[kind] = withSeconds(
+      { key, url: mediaHref(origin, kind, newId) },
+      media.seconds[kind],
+    );
+    state.uploaded[kind] = true;
   } catch {
-    state.audioFailed = true;
+    // R2 is down. The text still matters more: file the issue without the file.
+    state.failed[kind] = true;
   }
 }
 
-async function putVideo(
-  env: Env,
-  report: FeedbackV2,
-  bytes: Uint8Array,
-  state: MediaState,
-): Promise<void> {
-  if (state.video !== null || state.videoFailed) {
-    return;
-  }
-  const origin = mediaOrigin(env.MEDIA_BASE_URL);
-  if (origin === null) {
-    state.videoFailed = true;
-    return;
-  }
-
-  const hex = randomHex16();
-  const key = `video/${hex}.mp4`;
-  try {
-    await env.SHOTS.put(key, bytes, {
-      httpMetadata: { contentType: "video/mp4" },
-      customMetadata: { appId: report.appId, reportId: report.reportId },
-    });
-    state.video = { key, url: `${origin}/v2/v/${hex}.mp4` };
-  } catch {
-    state.videoFailed = true;
-  }
-}
-
-// One attempt: token, visibility, optional R2 uploads, issue. Throws on any failure.
+// One attempt: token, visibility, media checks, issue. Throws on any failure.
 async function fileIssue(
   env: Env,
   target: Target,
@@ -204,38 +221,25 @@ async function fileIssue(
   }
 
   if (isPrivate) {
-    if (media.screenshot !== undefined) {
-      await putScreenshot(env, report, media.screenshot, state);
-    }
-    if (media.audio !== undefined) {
-      await putAudio(env, report, media.audio, state);
-    }
-    if (media.video !== undefined) {
-      await putVideo(env, report, media.video, state);
+    for (const kind of MEDIA_KINDS) {
+      await prepareMediaKind(env, report, kind, media, state);
     }
   }
 
   const draft = formatIssue(report, {
     isPrivate,
-    screenshotUrl: isPrivate ? state.screenshot?.url : undefined,
-    screenshotUnavailable: isPrivate && media.screenshot !== undefined && state.screenshotFailed,
-    audioUrl: isPrivate ? state.audio?.url : undefined,
-    audioUnavailable: isPrivate && media.audio !== undefined && state.audioFailed,
-    audioSeconds: media.audioSeconds,
-    videoUrl: isPrivate ? state.video?.url : undefined,
-    videoUnavailable: isPrivate && media.video !== undefined && state.videoFailed,
-    videoSeconds: media.videoSeconds,
+    screenshotUrl: isPrivate ? state.stored.screenshot?.url : undefined,
+    screenshotUnavailable:
+      isPrivate && media.bytes.screenshot !== undefined && state.failed.screenshot === true,
+    audioUrl: isPrivate ? state.stored.audio?.url : undefined,
+    audioUnavailable: isPrivate && media.bytes.audio !== undefined && state.failed.audio === true,
+    audioSeconds: state.stored.audio?.seconds,
+    videoUrl: isPrivate ? state.stored.video?.url : undefined,
+    videoUnavailable: isPrivate && media.bytes.video !== undefined && state.failed.video === true,
+    videoSeconds: state.stored.video?.seconds,
   });
   const issue = await createIssue(token, target.owner, target.repo, draft, fetchImpl);
   return { isPrivate, htmlUrl: issue.htmlUrl };
-}
-
-async function deleteQuietly(env: Env, key: string): Promise<void> {
-  try {
-    await env.SHOTS.delete(key);
-  } catch {
-    // Best-effort cleanup: ignore delete failures.
-  }
 }
 
 // A revoked or stale cached token gets 401. Evict it and try once more without
@@ -248,14 +252,7 @@ async function fileIssueWithRetry(
   media: Media,
   fetchImpl: typeof fetch,
 ): Promise<{ isPrivate: boolean; htmlUrl: string }> {
-  const state: MediaState = {
-    screenshot: null,
-    screenshotFailed: false,
-    audio: null,
-    audioFailed: false,
-    video: null,
-    videoFailed: false,
-  };
+  const state: MediaState = { stored: {}, failed: {}, uploaded: {} };
 
   try {
     try {
@@ -269,69 +266,49 @@ async function fileIssueWithRetry(
     }
   } catch (error) {
     if (isDefiniteRejection(error)) {
-      if (state.screenshot !== null) {
-        await deleteQuietly(env, state.screenshot.key);
-      }
-      if (state.audio !== null) {
-        await deleteQuietly(env, state.audio.key);
-      }
-      if (state.video !== null) {
-        await deleteQuietly(env, state.video.key);
+      for (const kind of MEDIA_KINDS) {
+        const stored = state.stored[kind];
+        // The client sent a JSON report's file. Leave it for its next try.
+        if (stored !== undefined && state.uploaded[kind] === true) {
+          await deleteQuietly(env, stored.key);
+        }
       }
     }
     throw error;
   }
 }
 
-export async function handleFeedback(
+// `owner/repo` from apps.json. A malformed entry is a configuration bug.
+function splitRepo(repo: string): { owner: string; repo: string } | null {
+  const parts = repo.split("/");
+  if (parts.length !== 2) {
+    return null;
+  }
+  const [owner, name] = parts;
+  if (owner === undefined || name === undefined || owner.length === 0 || name.length === 0) {
+    return null;
+  }
+  return { owner, repo: name };
+}
+
+// Guards, rate limits, and the issue call. Both body paths end here.
+async function submitReport(
   request: Request,
   env: Env,
-  lookup: AppLookup = lookupApp,
-  fetchImpl: typeof fetch = fetch,
+  report: FeedbackV2,
+  media: Media,
+  lookup: AppLookup,
+  fetchImpl: typeof fetch,
 ): Promise<Response> {
-  // 1. The v2 endpoint takes multipart only.
-  if (!isMultipartContentType(request.headers.get("content-type"))) {
-    return errorJson(415, "unsupported_media_type", earlyCors(request));
-  }
-
-  // 2. Cap and parse the multipart body.
-  const parsed = await parseMultipart(request);
-  if (!parsed.ok) {
-    return errorJson(parsed.status, parsed.error, earlyCors(request));
-  }
-
-  let payload: unknown;
-  try {
-    payload = JSON.parse(parsed.value.reportText);
-  } catch {
-    return errorJson(400, "invalid_json", earlyCors(request));
-  }
-
-  const result = parseReport(payload, {
-    hasAudio: parsed.value.audio !== undefined,
-    hasVideo: parsed.value.video !== undefined,
-  });
-  if (!result.ok) {
-    return errorJson(400, result.error, earlyCors(request));
-  }
-
-  const report = result.value;
-  const media: Media = {
-    screenshot: parsed.value.screenshot,
-    audio: parsed.value.audio,
-    audioSeconds: parsed.value.audioSeconds,
-    video: parsed.value.video,
-    videoSeconds: parsed.value.videoSeconds,
-  };
   const { appId, installId, reportId } = report;
 
-  // 3. Kill switch: unknown or disabled app.
+  // Kill switch: unknown or disabled app.
   const app = lookup(appId);
   if (app === undefined || !app.enabled) {
     return errorJson(403, "app_not_allowed");
   }
 
-  // 4. CORS: browsers must send an origin listed for this app.
+  // CORS: browsers must send an origin listed for this app.
   const origin = request.headers.get("origin");
   if (!originAllowed(app.origins, origin)) {
     return errorJson(403, "origin_not_allowed");
@@ -344,7 +321,7 @@ export async function handleFeedback(
     return errorJson(500, "repo_not_configured", cors);
   }
 
-  // 5. Abuse limits: per install first, then per app.
+  // Abuse limits: per install first, then per app.
   if (!(await checkLimits(env, appId, installId))) {
     return errorJson(429, "rate_limited", {
       ...cors,
@@ -352,8 +329,7 @@ export async function handleFeedback(
     });
   }
 
-  // 6. Create the issue. Any upstream failure returns 502, so the client
-  // keeps its draft.
+  // Any upstream failure returns 502, so the client keeps its draft.
   try {
     const issue = await fileIssueWithRetry(env, target, report, media, fetchImpl);
 
@@ -370,21 +346,219 @@ export async function handleFeedback(
     if (error instanceof PublicEmptyMessageError) {
       return errorJson(400, "invalid:message", cors);
     }
+    if (error instanceof MediaError) {
+      return errorJson(400, error.error, cors);
+    }
     return errorJson(502, "upstream_failed", cors);
   }
 }
 
-// `owner/repo` from apps.json. A malformed entry is a configuration bug.
-function splitRepo(repo: string): { owner: string; repo: string } | null {
-  const parts = repo.split("/");
-  if (parts.length !== 2) {
-    return null;
+// POST /v2/feedback with a multipart body: report text plus optional parts.
+async function handleMultipartReport(
+  request: Request,
+  env: Env,
+  lookup: AppLookup,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  const parsed = await parseMultipart(request);
+  if (!parsed.ok) {
+    return errorJson(parsed.status, parsed.error, earlyCors(request));
   }
-  const [owner, name] = parts;
-  if (owner === undefined || name === undefined || owner.length === 0 || name.length === 0) {
-    return null;
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(parsed.value.reportText);
+  } catch {
+    return errorJson(400, "invalid_json", earlyCors(request));
   }
-  return { owner, repo: name };
+
+  const result = parseReport(payload, {
+    hasAudio: parsed.value.audio !== undefined,
+    // The multipart path no longer carries a video part.
+    hasVideo: false,
+  });
+  if (!result.ok) {
+    return errorJson(400, result.error, earlyCors(request));
+  }
+
+  const media: Media = { bytes: {}, ids: {}, seconds: {} };
+  if (parsed.value.screenshot !== undefined) {
+    media.bytes.screenshot = parsed.value.screenshot;
+  }
+  if (parsed.value.audio !== undefined) {
+    media.bytes.audio = parsed.value.audio;
+  }
+  const audioSeconds = parsed.value.audioSeconds;
+  if (audioSeconds !== undefined) {
+    media.seconds.audio = audioSeconds;
+  }
+
+  return submitReport(request, env, result.value, media, lookup, fetchImpl);
+}
+
+// POST /v2/feedback with a JSON body: report text plus media IDs.
+async function handleJsonReport(
+  request: Request,
+  env: Env,
+  lookup: AppLookup,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  const raw = await readCappedBody(request, REPORT_MAX_BYTES);
+  if (raw === "too_large") {
+    return errorJson(413, "payload_too_large", earlyCors(request));
+  }
+  if (raw === "unreadable") {
+    return errorJson(400, "invalid_body", earlyCors(request));
+  }
+  const text = decodeText(raw);
+  if (text === null) {
+    return errorJson(400, "invalid_json", earlyCors(request));
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return errorJson(400, "invalid_json", earlyCors(request));
+  }
+
+  const result = parseReport(payload, { hasAudio: false, hasVideo: false });
+  if (!result.ok) {
+    return errorJson(400, result.error, earlyCors(request));
+  }
+
+  const media: Media = { bytes: {}, ids: result.value.media ?? {}, seconds: {} };
+  return submitReport(request, env, result.value, media, lookup, fetchImpl);
+}
+
+export async function handleFeedback(
+  request: Request,
+  env: Env,
+  lookup: AppLookup = lookupApp,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+  const contentType = request.headers.get("content-type");
+  if (isMultipartContentType(contentType)) {
+    return handleMultipartReport(request, env, lookup, fetchImpl);
+  }
+  if (isJsonContentType(contentType)) {
+    return handleJsonReport(request, env, lookup, fetchImpl);
+  }
+  return errorJson(415, "unsupported_media_type", earlyCors(request));
+}
+
+// POST /v2/uploads: one write-once presigned PUT URL per file.
+export async function handleUploads(
+  request: Request,
+  env: Env,
+  lookup: AppLookup = lookupApp,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+  if (!isJsonContentType(request.headers.get("content-type"))) {
+    return errorJson(415, "unsupported_media_type", earlyCors(request));
+  }
+
+  const raw = await readCappedBody(request, UPLOADS_MAX_BYTES);
+  if (raw === "too_large") {
+    return errorJson(413, "payload_too_large", earlyCors(request));
+  }
+  if (raw === "unreadable") {
+    return errorJson(400, "invalid_body", earlyCors(request));
+  }
+  const text = decodeText(raw);
+  if (text === null) {
+    return errorJson(400, "invalid_json", earlyCors(request));
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return errorJson(400, "invalid_json", earlyCors(request));
+  }
+
+  const parsed = parseUploadsRequest(payload);
+  if (!parsed.ok) {
+    return errorJson(parsed.status, parsed.error, earlyCors(request));
+  }
+
+  const { appId, installId, reportId, files } = parsed.value;
+
+  // Same guards and order as the report route.
+  const app = lookup(appId);
+  if (app === undefined || !app.enabled) {
+    return errorJson(403, "app_not_allowed");
+  }
+
+  const origin = request.headers.get("origin");
+  if (!originAllowed(app.origins, origin)) {
+    return errorJson(403, "origin_not_allowed");
+  }
+  const cors = corsHeaders(origin);
+
+  const target = splitRepo(app.repo);
+  if (target === null) {
+    return errorJson(500, "repo_not_configured", cors);
+  }
+
+  // No token, no upload link. There is no fallback to a Worker upload.
+  const config = presignConfig(env);
+  if (config === null) {
+    return errorJson(503, "uploads_not_configured", cors);
+  }
+
+  if (!(await checkUploadLimit(env, appId, installId))) {
+    return errorJson(429, "rate_limited", {
+      ...cors,
+      "retry-after": RETRY_AFTER_SECONDS,
+    });
+  }
+
+  // Upload links exist for private repositories only.
+  try {
+    const token = await getInstallationToken({
+      appId: env.GITHUB_APP_ID,
+      privateKeyPem: env.GITHUB_APP_PRIVATE_KEY,
+      owner: target.owner,
+      repo: target.repo,
+      fetchImpl,
+    });
+    const { isPrivate } = await getRepoVisibility(token, target.owner, target.repo, fetchImpl);
+    if (!isPrivate) {
+      return errorJson(403, "private_repo_only", cors);
+    }
+  } catch {
+    return errorJson(502, "upstream_failed", cors);
+  }
+
+  const now = Date.now();
+  const uploads: {
+    kind: MediaKind;
+    id: string;
+    url: string;
+    method: "PUT";
+    headers: Record<string, string>;
+    expiresAt: string;
+  }[] = [];
+
+  for (const file of files) {
+    const id = randomHex16();
+    const signed = await presignUpload(
+      config,
+      { kind: file.kind, id, appId, reportId, size: file.size },
+      now,
+    );
+    uploads.push({
+      kind: signed.kind,
+      id: signed.id,
+      url: signed.url,
+      method: signed.method,
+      headers: signed.headers,
+      expiresAt: signed.expiresAt,
+    });
+  }
+
+  return json(201, { ok: true, uploads }, cors);
 }
 
 export function handlePreflight(
@@ -617,7 +791,18 @@ export default {
       return handleMediaRange(request.method, request, env, `video/${hex}.mp4`, "video/mp4");
     }
 
-    if (pathname !== "/v2/feedback") {
+    if (pathname === UPLOADS_PATH) {
+      switch (request.method) {
+        case "POST":
+          return handleUploads(request, env);
+        case "OPTIONS":
+          return handlePreflight(request);
+        default:
+          return errorJson(405, "method_not_allowed", { allow: ALLOW });
+      }
+    }
+
+    if (pathname !== FEEDBACK_PATH) {
       return errorJson(404, "not_found");
     }
 

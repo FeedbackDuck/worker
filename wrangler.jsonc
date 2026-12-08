@@ -14,7 +14,14 @@
   },
   "vars": {
     // Public HTTPS origin for stored media. The Worker adds /v2/s/, /v2/a/, and /v2/v/.
-    "MEDIA_BASE_URL": "https://feedback.example.com"
+    "MEDIA_BASE_URL": "https://feedback.example.com",
+    // The R2 bucket that holds media. It must match the SHOTS binding below.
+    "R2_BUCKET_NAME": "feedback-duck-screenshots",
+    // Your Cloudflare account ID. Presigned upload URLs use
+    // https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com. Set it here or with
+    // `wrangler secret put R2_ACCOUNT_ID`. Without it, POST /v2/uploads
+    // returns 503 uploads_not_configured.
+    "R2_ACCOUNT_ID": ""
   },
   "r2_buckets": [
     {
@@ -29,6 +36,8 @@
   // Secrets are never stored here. Run `bun run setup:github-app` or set:
   //   wrangler secret put GITHUB_APP_ID
   //   wrangler secret put GITHUB_APP_PRIVATE_KEY
+  //   wrangler secret put R2_ACCESS_KEY_ID
+  //   wrangler secret put R2_SECRET_ACCESS_KEY
   "ratelimits": [
     {
       "name": "RL_INSTALL",
@@ -43,6 +52,14 @@
       "namespace_id": "1002",
       "simple": {
         "limit": 20,
+        "period": 60
+      }
+    },
+    {
+      "name": "RL_UPLOAD",
+      "namespace_id": "1003",
+      "simple": {
+        "limit": 3,
         "period": 60
       }
     }

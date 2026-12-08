@@ -1,6 +1,6 @@
 # AGENTS.md — Feedback Duck Worker
 
-A zero-dependency TypeScript Cloudflare Worker for in-app feedback reports.
+A TypeScript Cloudflare Worker for in-app feedback reports. `aws4fetch` is the only runtime dependency.
 
 ## Commands
 
@@ -12,7 +12,7 @@ A zero-dependency TypeScript Cloudflare Worker for in-app feedback reports.
 ## Rules
 
 - Write documentation and comments in ASD-STE100 style (active voice, short sentences, no semicolons).
-- Keep zero runtime dependencies in `src/`.
+- Keep `aws4fetch` as the only runtime dependency. Add no other package to `dependencies`.
 - Never commit `apps.json`, `.dev.vars`, or private key `.pem` files.
 - Never log request bodies, headers, IP addresses, or secrets.
 - Keep the v2 request/response contract and the `<!-- feedback-relay report:<id> v1 -->` issue marker unchanged.

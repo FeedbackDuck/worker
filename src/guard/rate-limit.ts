@@ -23,3 +23,13 @@ export async function checkLimits(
   }
   return allows(env.RL_APP, appId);
 }
+
+// Upload requests get their own per-install budget. One report needs one
+// upload request, so the limit matches the report limit.
+export async function checkUploadLimit(
+  env: Pick<Env, "RL_UPLOAD">,
+  appId: string,
+  installId: string,
+): Promise<boolean> {
+  return allows(env.RL_UPLOAD, `${appId}:${installId}`);
+}

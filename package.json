@@ -1,6 +1,6 @@
 {
   "name": "feedback-duck-worker",
-  "version": "3.1.0",
+  "version": "4.0.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -24,6 +24,18 @@
       },
       "GITHUB_APP_PRIVATE_KEY": {
         "description": "PKCS#8 private key PEM from `bun run setup:github-app`."
+      },
+      "R2_ACCOUNT_ID": {
+        "description": "Cloudflare account ID. Presigned upload URLs use `https://<account-id>.r2.cloudflarestorage.com`."
+      },
+      "R2_BUCKET_NAME": {
+        "description": "R2 bucket name for stored media. It must match the `SHOTS` binding."
+      },
+      "R2_ACCESS_KEY_ID": {
+        "description": "R2 API token access key ID with Object Read & Write on the media bucket."
+      },
+      "R2_SECRET_ACCESS_KEY": {
+        "description": "R2 API token secret access key with Object Read & Write on the media bucket."
       }
     }
   },
@@ -34,5 +46,8 @@
     "typescript": "7.0.2",
     "vitest": "5.1.2",
     "wrangler": "4.171.0"
+  },
+  "dependencies": {
+    "aws4fetch": "1.0.20"
   }
 }

@@ -15,6 +15,8 @@ export type Mp4Options = {
   omitMvhd?: boolean;
   omitFtyp?: boolean;
   leadWithFreeBox?: boolean;
+  // Payload bytes for an `mdat` box between `ftyp` and `moov`, like a phone file.
+  mdatBytes?: number;
   padTo?: number;
 };
 
@@ -90,6 +92,9 @@ export function buildMp4(options: Mp4Options = {}): Uint8Array {
   }
   if (options.omitFtyp !== true) {
     parts.push(box(ftypType, concat([ascii(brand), u32(0), ascii("isom"), ascii("mp42")])));
+  }
+  if ((options.mdatBytes ?? 0) > 0) {
+    parts.push(box("mdat", new Uint8Array(options.mdatBytes ?? 0)));
   }
   if (options.omitMoov !== true) {
     const children: Uint8Array[] = [];
