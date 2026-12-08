@@ -152,6 +152,19 @@ bunx wrangler r2 bucket lifecycle add feedback-duck-screenshots expire-video vid
 
 Existing objects older than 90 days are deleted when the rule changes. Old issue lines still show their 180-day date.
 
+### CPU time
+
+The Worker reads the whole request into memory before it checks the parts. Measured on v3.1.0 with `wrangler tail` (2026-12-08):
+
+| Report | Body | CPU time | Wall time |
+|---|---|---|---|
+| Screenshot only (450 KB) | 0.46 MB | 14 ms | 1.8 s |
+| Video only (30 s, 3.9 MB) | 3.9 MB | 28 ms | 1.9 s |
+| Screenshot + voice note + video | 4.85 MB | 35 ms | 2.1 s |
+| Rejected screenshot (400) | 4.7 MB | 17 ms | 0.05 s |
+
+Workers Free allows 10 ms of CPU time per request. Workers Paid allows 30 s by default. All test requests above completed with outcome `ok`. Use Workers Paid if you accept video reports.
+
 ## Privacy
 
 - The Worker writes no logs.
