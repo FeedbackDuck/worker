@@ -34,8 +34,8 @@ beforeAll(async () => {
   await loadTestPrivateKey();
 });
 
-beforeEach(() => {
-  clearTokenCacheForTests();
+beforeEach(async () => {
+  await clearTokenCacheForTests();
 });
 
 function jsonReport(media?: Record<string, string>): ReturnType<typeof base> {

@@ -2,7 +2,7 @@
 
 import type { AppEntry, AppLookup } from "../../src/apps";
 import type { Env } from "../../src/env";
-import { clearTokenCache } from "../../src/github/app-auth";
+import { clearTokenCache, evictInstallationToken } from "../../src/github/app-auth";
 import { createFetchMock, type FetchCall, generateTestPrivateKeyPem, jsonResponse } from "./github";
 import { createR2Mock } from "./r2";
 
@@ -31,8 +31,17 @@ export function createLimiter(result: boolean): LimiterSpy {
   };
 }
 
-export function clearTokenCacheForTests(): void {
+// The shared token cache lives in the Cache API, which outlives one test.
+// Drop memory and the default test target's shared entry before each test, so
+// every test starts like a new isolate. The app id and repo match fakeEnv()
+// and entry().
+export async function clearTokenCacheForTests(): Promise<void> {
   clearTokenCache();
+  await evictInstallationToken({
+    appId: "123456",
+    owner: "example-org",
+    repo: "my-app",
+  });
 }
 
 let privateKeyPem = "";

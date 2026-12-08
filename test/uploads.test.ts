@@ -23,8 +23,8 @@ beforeAll(async () => {
   await loadTestPrivateKey();
 });
 
-beforeEach(() => {
-  clearTokenCacheForTests();
+beforeEach(async () => {
+  await clearTokenCacheForTests();
 });
 
 type FileInput = { kind: string; size: number; type: string };

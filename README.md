@@ -209,6 +209,8 @@ Measured with `wrangler tail` (top-level `cpuTime`, 2026-12-08):
 
 v4.0.1 checks each media file with 1 to 3 R2 calls (v4.0.0: about 5). Workers Free allows 10 ms of CPU time per request. Some requests still go over it. `/v2/uploads` reads no media, so the rest of the cost is probably the isolate start and the GitHub token. All test requests completed with outcome `ok`. The follow-up is https://github.com/FeedbackDuck/worker/issues/9.
 
+v4.0.2 shares the GitHub token through the Cache API, so the token import and two GitHub calls happen once per data center. The Cache API only works on a custom domain, so keep the route from [Add a custom domain](#4-add-a-custom-domain).
+
 ### 5. The multipart form for older SDKs
 
 `POST /v2/feedback` still accepts `multipart/form-data` for SDK v3.0 and v3.1 clients:
