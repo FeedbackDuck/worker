@@ -15,6 +15,17 @@ export type Diagnostics = {
   locale: string;
 };
 
+export const MEDIA_KINDS = ["screenshot", "audio", "video"] as const;
+
+export type MediaKind = (typeof MEDIA_KINDS)[number];
+
+// Media IDs are 32 lowercase hex characters. They are R2 keys, not secrets.
+export type MediaIds = {
+  screenshot?: string;
+  audio?: string;
+  video?: string;
+};
+
 export type FeedbackV2 = {
   v: 2;
   appId: string;
@@ -26,6 +37,8 @@ export type FeedbackV2 = {
   email?: string;
   dictated?: boolean;
   diagnostics: Diagnostics;
+  // IDs of files that the client already sent to R2 through POST /v2/uploads.
+  media?: MediaIds;
 };
 
 export type ReportOptions = {
@@ -48,6 +61,7 @@ export const APP_ID_PATTERN = /^[a-z0-9-]+$/;
 export const REPORT_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export const INSTALL_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+export const MEDIA_ID_PATTERN = /^[0-9a-f]{32}$/;
 // Conservative on purpose: no markdown or mention characters can pass.
 export const EMAIL_PATTERN = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
@@ -79,9 +93,12 @@ const BODY_KEYS = [
   "email",
   "dictated",
   "diagnostics",
+  "media",
 ] as const;
 
 const DIAGNOSTIC_KEYS = ["platform", "osVersion", "appVersion", "build", "locale"] as const;
+
+const MEDIA_KEYS = ["screenshot", "audio", "video"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -103,6 +120,71 @@ function hasUnknownKey(value: Record<string, unknown>, allowed: readonly string[
 // A required, non-empty string with a character cap.
 function isRequiredString(value: unknown, max: number): value is string {
   return isString(value) && value.length > 0 && charCount(value) <= max;
+}
+
+export type Identity = {
+  appId: string;
+  reportId: string;
+  installId: string;
+};
+
+// Shared by the report body and the upload request. Same patterns, same errors.
+export function parseIdentity(
+  value: Record<string, unknown>,
+): { ok: true; value: Identity } | { ok: false; error: string } {
+  const { appId, reportId, installId } = value;
+
+  if (!isString(appId) || appId.length > APP_ID_MAX || !APP_ID_PATTERN.test(appId)) {
+    return { ok: false, error: "invalid:appId" };
+  }
+  if (!isString(reportId) || !REPORT_ID_PATTERN.test(reportId)) {
+    return { ok: false, error: "invalid:reportId" };
+  }
+  if (
+    !isString(installId) ||
+    installId.length < 16 ||
+    installId.length > 64 ||
+    !INSTALL_ID_PATTERN.test(installId)
+  ) {
+    return { ok: false, error: "invalid:installId" };
+  }
+  return { ok: true, value: { appId, reportId, installId } };
+}
+
+export type MediaIdsResult =
+  | { ok: true; value: MediaIds | undefined }
+  | { ok: false; error: string };
+
+// Optional `media` object on a JSON report. A present kind needs a 32-hex ID.
+export function parseMediaIds(value: unknown): MediaIdsResult {
+  if (value === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (!isRecord(value)) {
+    return { ok: false, error: "invalid:media" };
+  }
+
+  const unknown = hasUnknownKey(value, MEDIA_KEYS);
+  if (unknown !== null) {
+    return { ok: false, error: `unknown_key:media.${unknown}` };
+  }
+
+  const media: MediaIds = {};
+  for (const kind of MEDIA_KEYS) {
+    const id = value[kind];
+    if (id === undefined) {
+      continue;
+    }
+    if (!isString(id) || !MEDIA_ID_PATTERN.test(id)) {
+      return { ok: false, error: `invalid:media.${kind}` };
+    }
+    media[kind] = id;
+  }
+
+  if (Object.keys(media).length === 0) {
+    return { ok: false, error: "invalid:media" };
+  }
+  return { ok: true, value: media };
 }
 
 function parseDiagnostics(
@@ -164,22 +246,14 @@ export function parseReport(body: unknown, options: ReportOptions): ParseResult 
     return { ok: false, error: "invalid:v" };
   }
 
-  const { appId, reportId, installId, type, title, message, email, dictated } = body;
+  const { type, title, message, email, dictated } = body;
 
-  if (!isString(appId) || appId.length > APP_ID_MAX || !APP_ID_PATTERN.test(appId)) {
-    return { ok: false, error: "invalid:appId" };
+  const identity = parseIdentity(body);
+  if (!identity.ok) {
+    return identity;
   }
-  if (!isString(reportId) || !REPORT_ID_PATTERN.test(reportId)) {
-    return { ok: false, error: "invalid:reportId" };
-  }
-  if (
-    !isString(installId) ||
-    installId.length < 16 ||
-    installId.length > 64 ||
-    !INSTALL_ID_PATTERN.test(installId)
-  ) {
-    return { ok: false, error: "invalid:installId" };
-  }
+  const { appId, reportId, installId } = identity.value;
+
   if (!isString(type) || !TYPES.includes(type)) {
     return { ok: false, error: "invalid:type" };
   }
@@ -190,6 +264,14 @@ export function parseReport(body: unknown, options: ReportOptions): ParseResult 
     }
   }
 
+  const media = parseMediaIds(body.media);
+  if (!media.ok) {
+    return media;
+  }
+  // A JSON report states its media in `media` instead of in multipart parts.
+  const hasAudio = options.hasAudio || media.value?.audio !== undefined;
+  const hasVideo = options.hasVideo || media.value?.video !== undefined;
+
   if (!isString(message)) {
     return { ok: false, error: "invalid:message" };
   }
@@ -197,7 +279,7 @@ export function parseReport(body: unknown, options: ReportOptions): ParseResult 
   if (charCount(cleanMessage) > MESSAGE_MAX) {
     return { ok: false, error: "invalid:message" };
   }
-  if (cleanMessage.length < 1 && !options.hasAudio && !options.hasVideo) {
+  if (cleanMessage.length < 1 && !hasAudio && !hasVideo) {
     return { ok: false, error: "invalid:message" };
   }
 
@@ -233,6 +315,9 @@ export function parseReport(body: unknown, options: ReportOptions): ParseResult 
   }
   if (dictated !== undefined) {
     value.dictated = dictated;
+  }
+  if (media.value !== undefined) {
+    value.media = media.value;
   }
 
   return { ok: true, value };
