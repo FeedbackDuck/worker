@@ -2,7 +2,7 @@ import { type AppLookup, isKnownOrigin, lookupApp } from "./apps";
 import { decodeText, readCappedBody } from "./body";
 import { type FeedbackV2, MEDIA_KINDS, type MediaKind, parseReport } from "./contract";
 import type { Env } from "./env";
-import { evictInstallationToken, getInstallationToken } from "./github/app-auth";
+import { evictInstallationToken, getInstallationToken, type WaitUntil } from "./github/app-auth";
 import { createIssue, GitHubApiError, getRepoVisibility } from "./github/issues";
 import {
   corsHeaders,
@@ -205,6 +205,7 @@ async function fileIssue(
   media: Media,
   fetchImpl: typeof fetch,
   state: MediaState,
+  waitUntil?: WaitUntil | undefined,
 ): Promise<{ isPrivate: boolean; htmlUrl: string }> {
   const token = await getInstallationToken({
     appId: env.GITHUB_APP_ID,
@@ -212,6 +213,7 @@ async function fileIssue(
     owner: target.owner,
     repo: target.repo,
     fetchImpl,
+    waitUntil,
   });
   const { isPrivate } = await getRepoVisibility(token, target.owner, target.repo, fetchImpl);
 
@@ -251,16 +253,23 @@ async function fileIssueWithRetry(
   report: FeedbackV2,
   media: Media,
   fetchImpl: typeof fetch,
+  waitUntil?: WaitUntil | undefined,
 ): Promise<{ isPrivate: boolean; htmlUrl: string }> {
   const state: MediaState = { stored: {}, failed: {}, uploaded: {} };
 
   try {
     try {
-      return await fileIssue(env, target, report, media, fetchImpl, state);
+      return await fileIssue(env, target, report, media, fetchImpl, state, waitUntil);
     } catch (error) {
       if (error instanceof GitHubApiError && error.status === 401) {
-        evictInstallationToken(target.owner, target.repo);
-        return await fileIssue(env, target, report, media, fetchImpl, state);
+        // The delete must finish before the retry, so the retry mints a new
+        // token instead of reading the rejected shared entry.
+        await evictInstallationToken({
+          appId: env.GITHUB_APP_ID,
+          owner: target.owner,
+          repo: target.repo,
+        });
+        return await fileIssue(env, target, report, media, fetchImpl, state, waitUntil);
       }
       throw error;
     }
@@ -299,6 +308,7 @@ async function submitReport(
   media: Media,
   lookup: AppLookup,
   fetchImpl: typeof fetch,
+  waitUntil?: WaitUntil | undefined,
 ): Promise<Response> {
   const { appId, installId, reportId } = report;
 
@@ -331,7 +341,7 @@ async function submitReport(
 
   // Any upstream failure returns 502, so the client keeps its draft.
   try {
-    const issue = await fileIssueWithRetry(env, target, report, media, fetchImpl);
+    const issue = await fileIssueWithRetry(env, target, report, media, fetchImpl, waitUntil);
 
     const responseBody: { ok: true; reportId: string; issueUrl?: string } = {
       ok: true,
@@ -359,6 +369,7 @@ async function handleMultipartReport(
   env: Env,
   lookup: AppLookup,
   fetchImpl: typeof fetch,
+  waitUntil?: WaitUntil | undefined,
 ): Promise<Response> {
   const parsed = await parseMultipart(request);
   if (!parsed.ok) {
@@ -393,7 +404,7 @@ async function handleMultipartReport(
     media.seconds.audio = audioSeconds;
   }
 
-  return submitReport(request, env, result.value, media, lookup, fetchImpl);
+  return submitReport(request, env, result.value, media, lookup, fetchImpl, waitUntil);
 }
 
 // POST /v2/feedback with a JSON body: report text plus media IDs.
@@ -402,6 +413,7 @@ async function handleJsonReport(
   env: Env,
   lookup: AppLookup,
   fetchImpl: typeof fetch,
+  waitUntil?: WaitUntil | undefined,
 ): Promise<Response> {
   const raw = await readCappedBody(request, REPORT_MAX_BYTES);
   if (raw === "too_large") {
@@ -428,7 +440,7 @@ async function handleJsonReport(
   }
 
   const media: Media = { bytes: {}, ids: result.value.media ?? {}, seconds: {} };
-  return submitReport(request, env, result.value, media, lookup, fetchImpl);
+  return submitReport(request, env, result.value, media, lookup, fetchImpl, waitUntil);
 }
 
 export async function handleFeedback(
@@ -436,13 +448,14 @@ export async function handleFeedback(
   env: Env,
   lookup: AppLookup = lookupApp,
   fetchImpl: typeof fetch = fetch,
+  waitUntil?: WaitUntil | undefined,
 ): Promise<Response> {
   const contentType = request.headers.get("content-type");
   if (isMultipartContentType(contentType)) {
-    return handleMultipartReport(request, env, lookup, fetchImpl);
+    return handleMultipartReport(request, env, lookup, fetchImpl, waitUntil);
   }
   if (isJsonContentType(contentType)) {
-    return handleJsonReport(request, env, lookup, fetchImpl);
+    return handleJsonReport(request, env, lookup, fetchImpl, waitUntil);
   }
   return errorJson(415, "unsupported_media_type", earlyCors(request));
 }
@@ -453,6 +466,7 @@ export async function handleUploads(
   env: Env,
   lookup: AppLookup = lookupApp,
   fetchImpl: typeof fetch = fetch,
+  waitUntil?: WaitUntil | undefined,
 ): Promise<Response> {
   if (!isJsonContentType(request.headers.get("content-type"))) {
     return errorJson(415, "unsupported_media_type", earlyCors(request));
@@ -522,6 +536,7 @@ export async function handleUploads(
       owner: target.owner,
       repo: target.repo,
       fetchImpl,
+      waitUntil,
     });
     const { isPrivate } = await getRepoVisibility(token, target.owner, target.repo, fetchImpl);
     if (!isPrivate) {
@@ -752,8 +767,10 @@ async function handleMediaRange(
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
+    // Tests call fetch without a context. Production always passes one.
+    const waitUntil = ctx === undefined ? undefined : ctx.waitUntil.bind(ctx);
 
     const shotMatch = SCREENSHOT_PATH.exec(pathname);
     if (shotMatch !== null) {
@@ -794,7 +811,7 @@ export default {
     if (pathname === UPLOADS_PATH) {
       switch (request.method) {
         case "POST":
-          return handleUploads(request, env);
+          return handleUploads(request, env, lookupApp, fetch, waitUntil);
         case "OPTIONS":
           return handlePreflight(request);
         default:
@@ -808,7 +825,7 @@ export default {
 
     switch (request.method) {
       case "POST":
-        return handleFeedback(request, env);
+        return handleFeedback(request, env, lookupApp, fetch, waitUntil);
       case "OPTIONS":
         return handlePreflight(request);
       default:
