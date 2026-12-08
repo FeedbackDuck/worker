@@ -2,6 +2,13 @@
 
 All notable changes to this project are in this file.
 
+## 4.0.2 — 2026-12-08
+
+### Performance
+
+- The GitHub installation token is shared across isolates in the same data center through the Cache API. A new isolate reads the token instead of an RSA import, an RS256 signature, and two GitHub calls. The entry is encrypted with AES-GCM.
+- No API change. On `workers.dev` the cache does nothing and the old behavior stays.
+
 ## 4.0.1 — 2026-12-08
 
 ### Performance
