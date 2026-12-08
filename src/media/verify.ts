@@ -254,13 +254,25 @@ export async function checkMediaObject(
   reportId: string,
 ): Promise<MediaCheck> {
   const key = mediaKey(kind, id);
+  const invalid: MediaCheck = { ok: false, error: `invalid:${kind}` };
   // One ranged read returns the size, the metadata, and the header bytes.
-  const object = await bucket.get(key, { range: { offset: 0, length: FIRST_READ_BYTES } });
+  let object: R2ObjectBody | null;
+  try {
+    object = (await bucket.get(key, {
+      range: { offset: 0, length: FIRST_READ_BYTES },
+    })) as R2ObjectBody | null;
+  } catch (error) {
+    // R2 cannot satisfy offset 0 of an empty object (error 10039). An empty
+    // file is never valid media, so reject it like the old size check did.
+    if (error instanceof Error && error.message.endsWith("(10039)")) {
+      return invalid;
+    }
+    throw error;
+  }
   if (object === null) {
     return { ok: false, error: `missing:${kind}` };
   }
 
-  const invalid: MediaCheck = { ok: false, error: `invalid:${kind}` };
   if (!sizeAllowed(kind, object.size)) {
     return invalid;
   }

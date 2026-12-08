@@ -432,6 +432,39 @@ describe("R2 reads for one JSON media file", () => {
     expect(r2.gets).toHaveLength(2);
   });
 
+  it.each([
+    [65534, 1],
+    [65535, 1],
+    [65536, 1],
+    [65537, 2],
+    [65538, 2],
+  ])("checks the EOI of a %i-byte JPEG with %i get(s)", async (size, calls) => {
+    const plain = buildTinyJpeg({ width: 320, height: 240 });
+    const bytes = buildTinyJpeg({
+      width: 320,
+      height: 240,
+      padBeforeEoi: size - plain.byteLength,
+    });
+    expect(bytes.byteLength).toBe(size);
+
+    const good = await checkOne("screenshot", SHOT_ID, bytes);
+    expect(good.response.status).toBe(201);
+    expect(good.r2.gets).toHaveLength(calls);
+
+    const broken = bytes.slice();
+    broken[size - 1] = 0x00;
+    const bad = await checkOne("screenshot", SHOT_ID, broken);
+    expect(bad.response.status).toBe(400);
+    expect(await readJson(bad.response)).toEqual({ ok: false, error: "invalid:screenshot" });
+  });
+
+  it("rejects an empty object as invalid, not 502", async () => {
+    const { r2, response } = await checkOne("screenshot", SHOT_ID, new Uint8Array(0));
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:screenshot" });
+    expect(r2.objects.size).toBe(0);
+  });
+
   it("checks an M4A with moov at the end", async () => {
     const { r2, response } = await checkOne(
       "audio",

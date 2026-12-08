@@ -130,6 +130,10 @@ export function createR2Mock(options: R2MockOptions = {}): R2Mock {
         typeof requested.offset === "number" &&
         typeof requested.length === "number"
       ) {
+        // Real R2 throws when the start is at or past the end of the object.
+        if (requested.offset >= entry.bytes.byteLength) {
+          throw new Error("get: The requested range is not satisfiable (10039)");
+        }
         range = { offset: requested.offset, length: requested.length };
         bodyBytes = entry.bytes.slice(range.offset, range.offset + range.length);
       } else if (requested !== undefined && typeof requested.suffix === "number") {
