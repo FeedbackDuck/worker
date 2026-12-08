@@ -29,7 +29,7 @@ The button copies this repository to your GitHub account, creates the R2 bucket 
 3. The app sends `POST /v2/feedback` with a JSON report and the media IDs. The report matches `contract/feedback.v2.schema.json`.
 4. The Worker checks the report, the `appId` in `apps.json`, and two rate limits.
 5. The Worker signs a GitHub App JWT with WebCrypto and gets an installation token.
-6. The Worker checks the repository `private` flag. For each media ID it checks the R2 object with `head()` and small range reads. It drops `email`, `screenshot`, `audio`, and `video` for public repositories.
+6. The Worker checks the repository `private` flag. For each media ID it reads the first 64 KiB of the R2 object, plus a few small range reads. It drops `email`, `screenshot`, `audio`, and `video` for public repositories.
 7. The Worker creates a labeled GitHub issue and returns `201`. For public repositories, the response also carries `issueUrl`. The SDK shows it as a "View on GitHub" link on the thanks step.
 
 An older SDK can still send `POST /v2/feedback` with a `multipart/form-data` body. The multipart form carries the report, an optional screenshot, and an optional voice note. It has no `video` part in v4.
@@ -173,7 +173,7 @@ Without the token, `POST /v2/uploads` returns `503 uploads_not_configured`. Ther
 
 A URL lives for 15 minutes. It is write-once: a second PUT returns `412`. The Worker signs `content-type`, `content-length`, `if-none-match`, and the two report metadata headers. R2 rejects a different size, a different type, a changed metadata value, or an extra unsigned `x-amz-meta-*` header with `403`.
 
-Before it files the issue, the Worker checks each object with `head()` and a few small range reads. A JPEG needs SOI, a SOF size, and EOI. An MP4 or M4A needs `ftyp` first and a `moov` box with a duration in range. A file that fails is deleted and the report gets `400 invalid:<kind>`.
+Before it files the issue, the Worker reads the first 64 KiB of each object, plus a few small range reads. A JPEG needs SOI, a SOF size, and EOI. An MP4 or M4A needs `ftyp` first and a `moov` box with a duration in range. A file that fails is deleted and the report gets `400 invalid:<kind>`.
 
 For public repositories, the Worker drops the email and every media file. The upload route also refuses public repositories, because a public repo has nothing to protect and nothing to store.
 

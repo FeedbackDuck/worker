@@ -131,8 +131,9 @@ describe("POST /v2/feedback with JSON and media IDs", () => {
       const length = range.length ?? range.suffix ?? 0;
       expect(length).toBeLessThanOrEqual(65536);
     }
-    // At most 16 top-level box headers per file, plus the moov window.
-    expect(r2.gets.length).toBeLessThanOrEqual(16);
+    // One get per file: screenshot, voice note, and video.
+    expect(r2.gets).toHaveLength(3);
+    expect(r2.heads).toHaveLength(0);
   });
 
   it("ignores media that a JSON report does not name", async () => {
@@ -367,6 +368,162 @@ describe("POST /v2/feedback with JSON and media IDs", () => {
   });
 });
 
+describe("R2 reads for one JSON media file", () => {
+  async function checkOne(
+    kind: MediaKind,
+    id: string,
+    bytes: Uint8Array,
+  ): Promise<{ r2: R2Mock; response: Response }> {
+    const r2 = createR2Mock();
+    await seed(r2, kind, id, bytes);
+    const response = await sendJson(jsonReport({ [kind]: id }), fakeEnv(true, true, r2.bucket));
+    return { r2, response };
+  }
+
+  it("checks a faststart video with one get and no head", async () => {
+    const { r2, response } = await checkOne(
+      "video",
+      VIDEO_ID,
+      buildMp4({ timescale: 1000, duration: 24000 }),
+    );
+    expect(response.status).toBe(201);
+    expect(r2.gets).toHaveLength(1);
+    expect(r2.heads).toHaveLength(0);
+    // The one read is the ranged get that replaces head().
+    expect(r2.ranges).toEqual([{ offset: 0, length: 65536 }]);
+  });
+
+  it("checks a video with moov after a large mdat in three gets", async () => {
+    const { r2, response } = await checkOne(
+      "video",
+      VIDEO_ID,
+      buildMp4({ timescale: 1000, duration: 24000, mdatBytes: 200000 }),
+    );
+    expect(response.status).toBe(201);
+    expect(r2.gets.length).toBeLessThanOrEqual(4);
+    // First read, one 16-byte moov header, then the moov bytes.
+    expect(r2.gets).toHaveLength(3);
+  });
+
+  it("checks a small JPEG with one get", async () => {
+    const { r2, response } = await checkOne(
+      "screenshot",
+      SHOT_ID,
+      buildTinyJpeg({ width: 320, height: 240 }),
+    );
+    expect(response.status).toBe(201);
+    expect(r2.gets).toHaveLength(1);
+  });
+
+  it("checks a JPEG over 64 KiB with two gets", async () => {
+    const bytes = buildTinyJpeg({ width: 320, height: 240, padBeforeEoi: 70000 });
+    const { r2, response } = await checkOne("screenshot", SHOT_ID, bytes);
+    expect(response.status).toBe(201);
+    expect(r2.gets).toHaveLength(2);
+    // The second get is the two EOI bytes at the end of the file.
+    expect(r2.ranges[1]).toEqual({ offset: bytes.byteLength - 2, length: 2 });
+  });
+
+  it("catches a missing EOI in a JPEG over 64 KiB", async () => {
+    const bytes = buildTinyJpeg({ width: 320, height: 240, padBeforeEoi: 70000 });
+    const { r2, response } = await checkOne("screenshot", SHOT_ID, bytes.slice(0, -1));
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:screenshot" });
+    expect(r2.gets).toHaveLength(2);
+  });
+
+  it.each([
+    [65534, 1],
+    [65535, 1],
+    [65536, 1],
+    [65537, 2],
+    [65538, 2],
+  ])("checks the EOI of a %i-byte JPEG with %i get(s)", async (size, calls) => {
+    const plain = buildTinyJpeg({ width: 320, height: 240 });
+    const bytes = buildTinyJpeg({
+      width: 320,
+      height: 240,
+      padBeforeEoi: size - plain.byteLength,
+    });
+    expect(bytes.byteLength).toBe(size);
+
+    const good = await checkOne("screenshot", SHOT_ID, bytes);
+    expect(good.response.status).toBe(201);
+    expect(good.r2.gets).toHaveLength(calls);
+
+    const broken = bytes.slice();
+    broken[size - 1] = 0x00;
+    const bad = await checkOne("screenshot", SHOT_ID, broken);
+    expect(bad.response.status).toBe(400);
+    expect(await readJson(bad.response)).toEqual({ ok: false, error: "invalid:screenshot" });
+  });
+
+  it("rejects an empty object as invalid, not 502", async () => {
+    const { r2, response } = await checkOne("screenshot", SHOT_ID, new Uint8Array(0));
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:screenshot" });
+    expect(r2.objects.size).toBe(0);
+  });
+
+  it("checks an M4A with moov at the end", async () => {
+    const { r2, response } = await checkOne(
+      "audio",
+      AUDIO_ID,
+      buildM4a({ timescale: 1000, duration: 65000, mdatBytes: 120000 }),
+    );
+    expect(response.status).toBe(201);
+    // First read, moov header, moov bytes.
+    expect(r2.gets).toHaveLength(3);
+  });
+
+  it("checks a moov that starts inside the first read and ends after it", async () => {
+    const { r2, response } = await checkOne(
+      "video",
+      VIDEO_ID,
+      buildMp4({ timescale: 1000, duration: 24000, mdatBytes: 65450 }),
+    );
+    expect(response.status).toBe(201);
+    expect(r2.gets).toHaveLength(2);
+    const moov = r2.ranges[1];
+    expect(moov?.offset).toBeLessThan(65536);
+    expect((moov?.offset ?? 0) + (moov?.length ?? 0)).toBeGreaterThan(65536);
+  });
+
+  it("returns 400 invalid:video for a top-level box under 8 bytes", async () => {
+    const { r2, response } = await checkOne("video", VIDEO_ID, buildMp4({ badBoxSize: 4 }));
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:video" });
+    expect(r2.deletes).toEqual([`video/${VIDEO_ID}.mp4`]);
+  });
+
+  it("returns 400 invalid:video after 16 top-level boxes without moov", async () => {
+    const { r2, response } = await checkOne("video", VIDEO_ID, buildMp4({ freeBoxes: 16 }));
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:video" });
+    expect(r2.gets).toHaveLength(1);
+  });
+
+  it("returns 400 invalid:video for a moov over 512 KiB", async () => {
+    const { r2, response } = await checkOne("video", VIDEO_ID, buildMp4({ moovPadBytes: 524289 }));
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:video" });
+    expect(r2.gets).toHaveLength(1);
+  });
+
+  it("returns 400 invalid:screenshot for a screenshot over the size cap", async () => {
+    const { r2, response } = await checkOne(
+      "screenshot",
+      SHOT_ID,
+      buildTinyJpeg({ width: 320, height: 240, targetBytes: 460801 }),
+    );
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toEqual({ ok: false, error: "invalid:screenshot" });
+    expect(r2.deletes).toEqual([`shots/${SHOT_ID}.jpg`]);
+    // The size check fails before the body read matters.
+    expect(r2.gets).toHaveLength(1);
+  });
+});
+
 describe("JSON reports for a public repository", () => {
   it("drops the media IDs without reading or deleting the objects", async () => {
     const r2 = await seededAll();
@@ -412,7 +569,7 @@ describe("JSON reports for a public repository", () => {
 });
 
 describe("R2 failures on the JSON path", () => {
-  it("returns 502 when head throws", async () => {
+  it("returns 502 when get throws", async () => {
     const r2 = createR2Mock({ failGet: true });
     const response = await sendJson(
       jsonReport({ screenshot: SHOT_ID }),

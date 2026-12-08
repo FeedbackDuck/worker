@@ -2,6 +2,15 @@
 
 All notable changes to this project are in this file.
 
+## 4.0.1 — 2026-12-08
+
+### Performance
+
+- One ranged `get` of the first 64 KiB replaces `head()` in each media check. The call returns the object size and custom metadata, so a check needs no separate call for them.
+- A JPEG under 64 KiB needs one R2 call. A larger JPEG needs a second 2-byte read for EOI.
+- A faststart MP4 or M4A needs one R2 call. The box walk uses the first read and adds one 16-byte header read per box past it, then a `moov` read when `moov` is out of range.
+- No API change. Same checks and same errors.
+
 ## 4.0.0 — 2026-12-08
 
 This release is a breaking change for clients that send a `video` part.

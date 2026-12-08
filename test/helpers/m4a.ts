@@ -7,6 +7,8 @@ export type M4aOptions = {
   duration?: number;
   omitMoov?: boolean;
   omitMvhd?: boolean;
+  // Payload bytes for an `mdat` box between `ftyp` and `moov`.
+  mdatBytes?: number;
   padTo?: number;
 };
 
@@ -66,6 +68,9 @@ export function buildM4a(options: M4aOptions = {}): Uint8Array {
   const ftyp = box("ftyp", concat([ascii(brand), u32(0), ascii("isom")]));
 
   const parts: Uint8Array[] = [ftyp];
+  if ((options.mdatBytes ?? 0) > 0) {
+    parts.push(box("mdat", new Uint8Array(options.mdatBytes ?? 0)));
+  }
   if (options.omitMoov !== true) {
     const mvhd =
       options.omitMvhd === true

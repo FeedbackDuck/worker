@@ -1,6 +1,6 @@
 // Content checks for files that the client sent straight to R2.
-// Each check uses head() plus small range reads. It never reads the whole
-// object, so a 4 MB video costs a few hundred bytes of CPU.
+// One ranged read of the first 64 KiB replaces head(). The JPEG and ISO checks
+// reuse that buffer, so one file costs 1 to 3 R2 calls of small size.
 
 import { parseM4aDuration } from "../audio/m4a";
 import type { MediaKind } from "../contract";
@@ -9,8 +9,9 @@ import { parseJpegHeader } from "../screenshot/jpeg";
 import { parseMp4Duration } from "../video/mp4";
 import { mediaKey, sizeAllowed } from "./limits";
 
-// A JPEG puts SOI and the SOF marker inside its first segments.
-const HEADER_WINDOW_BYTES = 65536;
+// The first read carries the JPEG header, a faststart MP4, and the object
+// size plus custom metadata that head() used to return.
+const FIRST_READ_BYTES = 65536;
 // A box header is 8 bytes, or 16 bytes when it carries a 64-bit size.
 const BOX_HEADER_BYTES = 16;
 // Android MediaMuxer writes `moov` last. Walk to a bounded depth only.
@@ -52,7 +53,50 @@ async function readRange(
   return new Uint8Array(await object.arrayBuffer());
 }
 
-// One top-level box header at `start`. Size 0 means "to the end of the file".
+// A box span from a header that the first buffer already holds. `index` is the
+// header position in the buffer. `position` is the same byte in the file.
+// Size 0 means "to the end of the file".
+function boxSpanIn(
+  bytes: Uint8Array,
+  index: number,
+  position: number,
+  total: number,
+): BoxSpan | null {
+  const size32 = readU32(bytes, index);
+  const type = readType(bytes, index + 4);
+  if (size32 === null || type === null) {
+    return null;
+  }
+
+  let size = size32;
+  let headerSize = 8;
+  if (size32 === 1) {
+    const large = readU64(bytes, index + 8);
+    if (large === null) {
+      return null;
+    }
+    size = large;
+    headerSize = 16;
+  } else if (size32 === 0) {
+    size = total - position;
+  }
+
+  if (size < headerSize || position + size > total) {
+    return null;
+  }
+  return { type, start: position, size };
+}
+
+// True when the first buffer holds the whole header at `start`.
+function headerInBuffer(bytes: Uint8Array, start: number): boolean {
+  if (start + 8 > bytes.length) {
+    return false;
+  }
+  return readU32(bytes, start) !== 1 || start + 16 <= bytes.length;
+}
+
+// One top-level box header at `start`, read from R2. Size 0 means "to the end
+// of the file".
 async function readBoxSpan(
   bucket: R2Bucket,
   key: string,
@@ -66,52 +110,30 @@ async function readBoxSpan(
   if (header === null || header.byteLength < 8) {
     return null;
   }
-
-  const size32 = readU32(header, 0);
-  const type = readType(header, 4);
-  if (size32 === null || type === null) {
-    return null;
-  }
-
-  let size = size32;
-  let headerSize = 8;
-  if (size32 === 1) {
-    if (header.byteLength < 16) {
-      return null;
-    }
-    const large = readU64(header, 8);
-    if (large === null) {
-      return null;
-    }
-    size = large;
-    headerSize = 16;
-  } else if (size32 === 0) {
-    size = total - start;
-  }
-
-  if (size < headerSize || start + size > total) {
-    return null;
-  }
-  return { type, start, size };
+  return boxSpanIn(header, 0, start, total);
 }
 
-// The bytes that the ISO parsers need: `ftyp` and `moov` only.
-async function readFtypAndMoov(
+// Walk the top-level boxes up to `moov`. The first buffer holds most of the
+// common cases. A box past that buffer costs one 16-byte header read.
+async function walkTopLevelBoxes(
   bucket: R2Bucket,
   key: string,
   total: number,
-): Promise<{ ftyp: Uint8Array; moov: Uint8Array } | null> {
+  first: Uint8Array,
+): Promise<{ ftyp: BoxSpan; moov: BoxSpan } | null> {
   let offset = 0;
   let ftyp: BoxSpan | null = null;
   let moov: BoxSpan | null = null;
 
-  for (let index = 0; index < MAX_TOP_LEVEL_BOXES && offset < total; index += 1) {
-    const box = await readBoxSpan(bucket, key, offset, total);
+  for (let read = 0; read < MAX_TOP_LEVEL_BOXES && offset < total; read += 1) {
+    const box = headerInBuffer(first, offset)
+      ? boxSpanIn(first, offset, offset, total)
+      : await readBoxSpan(bucket, key, offset, total);
     if (box === null) {
       return null;
     }
     // `ftyp` must be the first box in the file.
-    if (index === 0 && box.type !== "ftyp") {
+    if (read === 0 && box.type !== "ftyp") {
       return null;
     }
     if (box.type === "ftyp") {
@@ -120,6 +142,9 @@ async function readFtypAndMoov(
       }
       ftyp = box;
     } else if (box.type === "moov") {
+      if (box.size > MOOV_MAX_BYTES) {
+        return null;
+      }
       moov = box;
       break;
     }
@@ -129,29 +154,64 @@ async function readFtypAndMoov(
   if (ftyp === null || moov === null) {
     return null;
   }
-  if (moov.size > MOOV_MAX_BYTES) {
-    return null;
-  }
-
-  const ftypBytes = await readRange(bucket, key, ftyp.start, ftyp.size);
-  const moovBytes = await readRange(bucket, key, moov.start, moov.size);
-  if (ftypBytes === null || moovBytes === null) {
-    return null;
-  }
-  if (ftypBytes.byteLength !== ftyp.size || moovBytes.byteLength !== moov.size) {
-    return null;
-  }
-  return { ftyp: ftypBytes, moov: moovBytes };
+  return { ftyp, moov };
 }
 
-async function checkJpeg(bucket: R2Bucket, key: string, size: number): Promise<boolean> {
+// Bytes of one box: a slice of the first buffer, or one range read.
+async function readBoxBytes(
+  bucket: R2Bucket,
+  key: string,
+  first: Uint8Array,
+  box: BoxSpan,
+): Promise<Uint8Array | null> {
+  const end = box.start + box.size;
+  if (end <= first.length) {
+    return first.subarray(box.start, end);
+  }
+  const bytes = await readRange(bucket, key, box.start, box.size);
+  if (bytes === null || bytes.byteLength !== box.size) {
+    return null;
+  }
+  return bytes;
+}
+
+// The bytes that the ISO parsers need: `ftyp` and `moov` only.
+async function readFtypAndMoov(
+  bucket: R2Bucket,
+  key: string,
+  total: number,
+  first: Uint8Array,
+): Promise<{ ftyp: Uint8Array; moov: Uint8Array } | null> {
+  const spans = await walkTopLevelBoxes(bucket, key, total, first);
+  if (spans === null) {
+    return null;
+  }
+
+  const ftyp = await readBoxBytes(bucket, key, first, spans.ftyp);
+  const moov = await readBoxBytes(bucket, key, first, spans.moov);
+  if (ftyp === null || moov === null) {
+    return null;
+  }
+  return { ftyp, moov };
+}
+
+async function checkJpeg(
+  bucket: R2Bucket,
+  key: string,
+  first: Uint8Array,
+  size: number,
+): Promise<boolean> {
   if (size < 5) {
     return false;
   }
-
-  const head = await readRange(bucket, key, 0, Math.min(size, HEADER_WINDOW_BYTES));
-  if (head === null || parseJpegHeader(head) === null) {
+  if (parseJpegHeader(first) === null) {
     return false;
+  }
+
+  // The first buffer holds the whole file when the file fits in one read.
+  if (size <= first.length) {
+    const end = first.length - 2;
+    return first[end] === 0xff && first[end + 1] === 0xd9;
   }
 
   const tail = await readRange(bucket, key, size - 2, 2);
@@ -166,9 +226,10 @@ async function checkIsoMedia(
   bucket: R2Bucket,
   key: string,
   size: number,
+  first: Uint8Array,
   kind: "audio" | "video",
 ): Promise<number | null> {
-  const boxes = await readFtypAndMoov(bucket, key, size);
+  const boxes = await readFtypAndMoov(bucket, key, size, first);
   if (boxes === null) {
     return null;
   }
@@ -193,26 +254,41 @@ export async function checkMediaObject(
   reportId: string,
 ): Promise<MediaCheck> {
   const key = mediaKey(kind, id);
-  const head = await bucket.head(key);
-  if (head === null) {
+  const invalid: MediaCheck = { ok: false, error: `invalid:${kind}` };
+  // One ranged read returns the size, the metadata, and the header bytes.
+  let object: R2ObjectBody | null;
+  try {
+    object = (await bucket.get(key, {
+      range: { offset: 0, length: FIRST_READ_BYTES },
+    })) as R2ObjectBody | null;
+  } catch (error) {
+    // R2 cannot satisfy offset 0 of an empty object (error 10039). An empty
+    // file is never valid media, so reject it like the old size check did.
+    if (error instanceof Error && error.message.endsWith("(10039)")) {
+      return invalid;
+    }
+    throw error;
+  }
+  if (object === null) {
     return { ok: false, error: `missing:${kind}` };
   }
 
-  const invalid: MediaCheck = { ok: false, error: `invalid:${kind}` };
-  if (!sizeAllowed(kind, head.size)) {
+  if (!sizeAllowed(kind, object.size)) {
     return invalid;
   }
-  if (metaValue(head.customMetadata, "app-id") !== appId) {
+  if (metaValue(object.customMetadata, "app-id") !== appId) {
     return invalid;
   }
-  if (metaValue(head.customMetadata, "report-id") !== reportId) {
+  if (metaValue(object.customMetadata, "report-id") !== reportId) {
     return invalid;
   }
+
+  const first = new Uint8Array(await object.arrayBuffer());
 
   if (kind === "screenshot") {
-    return (await checkJpeg(bucket, key, head.size)) ? { ok: true } : invalid;
+    return (await checkJpeg(bucket, key, first, object.size)) ? { ok: true } : invalid;
   }
 
-  const seconds = await checkIsoMedia(bucket, key, head.size, kind);
+  const seconds = await checkIsoMedia(bucket, key, object.size, first, kind);
   return seconds === null ? invalid : { ok: true, seconds };
 }

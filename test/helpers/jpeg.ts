@@ -5,6 +5,9 @@ export type TinyJpegOptions = {
   height?: number;
   sofMarker?: number;
   targetBytes?: number;
+  // Zero bytes between the SOF segment and EOI, to grow the file past 64 KiB
+  // while the header stays in the first marker segments.
+  padBeforeEoi?: number;
 };
 
 const BASE_JPEG_BYTES = 17; // SOI (2) + SOF0 (13) + EOI (2)
@@ -37,7 +40,7 @@ export function buildTinyJpeg(options: TinyJpegOptions = {}): Uint8Array {
   }
 
   const sofSegmentLen = 11;
-  const bytes = new Uint8Array(targetBytes);
+  const bytes = new Uint8Array(targetBytes + (options.padBeforeEoi ?? 0));
   let pos = 0;
 
   // SOI
@@ -68,6 +71,9 @@ export function buildTinyJpeg(options: TinyJpegOptions = {}): Uint8Array {
   bytes[pos++] = 1;
   bytes[pos++] = 0x11;
   bytes[pos++] = 0;
+
+  // Padding stays after the SOF, so a header-only read still finds it.
+  pos += options.padBeforeEoi ?? 0;
 
   // EOI
   bytes[pos++] = 0xff;
