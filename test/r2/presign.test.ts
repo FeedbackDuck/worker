@@ -71,7 +71,7 @@ describe("presignUpload", () => {
 
 describe("presignConfig", () => {
   const complete = {
-    R2_ACCOUNT_ID: "account",
+    R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
     R2_BUCKET_NAME: "bucket",
     R2_ACCESS_KEY_ID: "key",
     R2_SECRET_ACCESS_KEY: "secret",
@@ -79,7 +79,7 @@ describe("presignConfig", () => {
 
   it("returns the four values", () => {
     expect(presignConfig(complete)).toEqual({
-      accountId: "account",
+      accountId: "0123456789abcdef0123456789abcdef",
       bucket: "bucket",
       accessKeyId: "key",
       secretAccessKey: "secret",
