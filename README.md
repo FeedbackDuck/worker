@@ -195,7 +195,21 @@ bunx wrangler r2 bucket lifecycle add feedback-duck-screenshots expire-video vid
 
 Existing objects older than 90 days are deleted when the rule changes. Old issue lines still show their 180-day date.
 
-### 4. The multipart form for older SDKs
+### 4. CPU time
+
+Measured on v4.0.0 with `wrangler tail` (top-level `cpuTime`, 2026-12-08):
+
+| Request | CPU time |
+|---|---|
+| `POST /v2/uploads` | 2 to 7 ms |
+| JSON report, no media | 2 to 3 ms |
+| JSON report, one media file | 3 to 7 ms |
+| JSON report, screenshot + voice note + video | 10 to 21 ms |
+| v3.1.0 multipart report with all three (before) | 35 ms |
+
+Workers Free allows 10 ms of CPU time per request. A report with all three media files can go over it. All test requests completed with outcome `ok`. Work to cut this is tracked in https://github.com/FeedbackDuck/worker/issues/6.
+
+### 5. The multipart form for older SDKs
 
 `POST /v2/feedback` still accepts `multipart/form-data` for SDK v3.0 and v3.1 clients:
 
