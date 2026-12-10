@@ -8,6 +8,29 @@ describe("parseMp4Duration", () => {
     expect(parseMp4Duration(bytes)).toBeCloseTo(24);
   });
 
+  it("accepts a multi-track avc1 + mp4a file in either track order", () => {
+    const videoFirst = buildMp4({
+      timescale: 1000,
+      duration: 15000,
+      codec: "avc1",
+      extraTrackCodecs: ["mp4a"],
+    });
+    expect(parseMp4Duration(videoFirst)).toBeCloseTo(15);
+
+    const audioFirst = buildMp4({
+      timescale: 1000,
+      duration: 15000,
+      codec: "avc1",
+      extraTrackCodecs: ["mp4a"],
+      extraTracksFirst: true,
+    });
+    expect(parseMp4Duration(audioFirst)).toBeCloseTo(15);
+  });
+
+  it("rejects an audio-only mp4a file with no avc1 track", () => {
+    expect(parseMp4Duration(buildMp4({ codec: "mp4a" }))).toBeNull();
+  });
+
   it("reads a version 1 mvhd", () => {
     const bytes = buildMp4({ mvhdVersion: 1, timescale: 1000, duration: 24000 });
     expect(parseMp4Duration(bytes)).toBeCloseTo(24);

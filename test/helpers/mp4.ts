@@ -5,6 +5,10 @@ export type Mp4Options = {
   brand?: string;
   ftypType?: string;
   codec?: string;
+  /** Optional extra track codecs (for example `["mp4a"]`), placed before or after the primary track. */
+  extraTrackCodecs?: string[];
+  /** Place `extraTrackCodecs` before the primary track when true. */
+  extraTracksFirst?: boolean;
   mvhdVersion?: 0 | 1;
   timescale?: number;
   duration?: number;
@@ -117,11 +121,22 @@ export function buildMp4(options: Mp4Options = {}): Uint8Array {
       children.push(box("free", new Uint8Array(options.moovPadBytes ?? 0)));
     }
     if (options.omitTrak !== true) {
-      const stsd = options.omitStsd === true ? new Uint8Array(0) : box("stsd", stsdPayload(codec));
-      const stbl = box("stbl", stsd);
-      const minf = box("minf", stbl);
-      const mdia = box("mdia", minf);
-      children.push(box("trak", mdia));
+      const makeTrak = (trackCodec: string, omitStsd: boolean): Uint8Array => {
+        const stsd = omitStsd ? new Uint8Array(0) : box("stsd", stsdPayload(trackCodec));
+        const stbl = box("stbl", stsd);
+        const minf = box("minf", stbl);
+        const mdia = box("mdia", minf);
+        return box("trak", mdia);
+      };
+      const extras = (options.extraTrackCodecs ?? []).map((trackCodec) =>
+        makeTrak(trackCodec, false),
+      );
+      const primary = makeTrak(codec, options.omitStsd === true);
+      if (options.extraTracksFirst === true) {
+        children.push(...extras, primary);
+      } else {
+        children.push(primary, ...extras);
+      }
     }
     const payload = concat(children);
     const mode = options.moovHeader ?? "normal";
