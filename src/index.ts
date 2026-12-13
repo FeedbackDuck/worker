@@ -1,3 +1,4 @@
+import { handleApiRequest } from "./api/router";
 import { type AppLookup, isKnownOrigin, lookupApp } from "./apps";
 import { decodeText, readCappedBody } from "./body";
 import { type FeedbackV2, MEDIA_KINDS, type MediaKind, parseReport } from "./contract";
@@ -771,6 +772,10 @@ export default {
     const { pathname } = new URL(request.url);
     // Tests call fetch without a context. Production always passes one.
     const waitUntil = ctx === undefined ? undefined : ctx.waitUntil.bind(ctx);
+
+    if (pathname.startsWith("/api/")) {
+      return handleApiRequest(request, env);
+    }
 
     const shotMatch = SCREENSHOT_PATH.exec(pathname);
     if (shotMatch !== null) {

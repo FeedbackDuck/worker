@@ -1,0 +1,197 @@
+// Dashboard JSON API router for /api/*.
+
+import {
+  type AuthOptions,
+  authenticateRequest,
+  handleAuthLogin,
+  handleAuthLogout,
+  handleAuthMe,
+  handleSetupComplete,
+  handleSetupStatus,
+} from "../auth/guard";
+import type { Env } from "../env";
+import { errorJson } from "../http";
+import { createApp, deleteApp, listApps, updateApp } from "./apps";
+import { createAppChannel, deleteChannel, listAppChannels, updateChannel } from "./channels";
+import {
+  createConnection,
+  deleteConnection,
+  listConnections,
+  updateConnection,
+} from "./connections";
+import {
+  addReportNote,
+  bulkReports,
+  deleteReport,
+  deleteReportNote,
+  exportReports,
+  getReport,
+  listReports,
+  updateReport,
+} from "./reports";
+import { getSettings, getStats, updateSettings } from "./stats-settings";
+
+function decodeSegment(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function handleApiRequest(
+  request: Request,
+  env: Env,
+  options: AuthOptions = {},
+): Promise<Response> {
+  if (env.DB === undefined) {
+    return errorJson(503, "db_not_configured");
+  }
+  const db = env.DB;
+  const url = new URL(request.url);
+  const { pathname } = url;
+  const method = request.method;
+
+  // Public auth & one-time setup routes.
+  if (pathname === "/api/auth/me") {
+    return method === "GET"
+      ? handleAuthMe(request, env, db, options)
+      : errorJson(405, "method_not_allowed", { allow: "GET" });
+  }
+  if (pathname === "/api/auth/login") {
+    return method === "POST"
+      ? handleAuthLogin(request, env, db)
+      : errorJson(405, "method_not_allowed", { allow: "POST" });
+  }
+  if (pathname === "/api/auth/logout") {
+    return method === "POST"
+      ? handleAuthLogout(request)
+      : errorJson(405, "method_not_allowed", { allow: "POST" });
+  }
+  if (pathname === "/api/setup/status") {
+    return method === "GET"
+      ? handleSetupStatus(env, db)
+      : errorJson(405, "method_not_allowed", { allow: "GET" });
+  }
+  if (pathname === "/api/setup") {
+    return method === "POST"
+      ? handleSetupComplete(request, env, db)
+      : errorJson(405, "method_not_allowed", { allow: "POST" });
+  }
+
+  // Every other /api/* route requires valid Dashboard authentication.
+  const { principal } = await authenticateRequest(request, env, db, options);
+  if (principal === null) {
+    return errorJson(401, "unauthorized");
+  }
+
+  // Stats & Settings
+  if (pathname === "/api/stats") {
+    return method === "GET" ? getStats(db) : errorJson(405, "method_not_allowed", { allow: "GET" });
+  }
+  if (pathname === "/api/settings") {
+    if (method === "GET") return getSettings(env, db);
+    if (method === "PATCH") return updateSettings(request, env, db);
+    return errorJson(405, "method_not_allowed", { allow: "GET, PATCH" });
+  }
+
+  // Reports
+  if (pathname === "/api/reports") {
+    return method === "GET"
+      ? listReports(url, env, db)
+      : errorJson(405, "method_not_allowed", { allow: "GET" });
+  }
+  if (pathname === "/api/reports/bulk") {
+    return method === "POST"
+      ? bulkReports(request, db)
+      : errorJson(405, "method_not_allowed", { allow: "POST" });
+  }
+  if (pathname === "/api/reports/export") {
+    return method === "GET"
+      ? exportReports(url, env, db)
+      : errorJson(405, "method_not_allowed", { allow: "GET" });
+  }
+
+  const reportNotesDelete = /^\/api\/reports\/([^/]+)\/notes\/([^/]+)$/.exec(pathname);
+  if (reportNotesDelete !== null) {
+    const reportId = decodeSegment(reportNotesDelete[1] ?? "");
+    const noteId = decodeSegment(reportNotesDelete[2] ?? "");
+    if (reportId === null || noteId === null) return errorJson(400, "invalid_id");
+    return method === "DELETE"
+      ? deleteReportNote(reportId, noteId, db)
+      : errorJson(405, "method_not_allowed", { allow: "DELETE" });
+  }
+
+  const reportNotes = /^\/api\/reports\/([^/]+)\/notes$/.exec(pathname);
+  if (reportNotes !== null) {
+    const reportId = decodeSegment(reportNotes[1] ?? "");
+    if (reportId === null) return errorJson(400, "invalid_id");
+    return method === "POST"
+      ? addReportNote(reportId, request, principal, db)
+      : errorJson(405, "method_not_allowed", { allow: "POST" });
+  }
+
+  const reportById = /^\/api\/reports\/([^/]+)$/.exec(pathname);
+  if (reportById !== null) {
+    const reportId = decodeSegment(reportById[1] ?? "");
+    if (reportId === null) return errorJson(400, "invalid_id");
+    if (method === "GET") return getReport(reportId, env, db);
+    if (method === "PATCH") return updateReport(reportId, request, db);
+    if (method === "DELETE") return deleteReport(reportId, db);
+    return errorJson(405, "method_not_allowed", { allow: "GET, PATCH, DELETE" });
+  }
+
+  // Apps & per-app Channels
+  if (pathname === "/api/apps") {
+    if (method === "GET") return listApps(db);
+    if (method === "POST") return createApp(request, db);
+    return errorJson(405, "method_not_allowed", { allow: "GET, POST" });
+  }
+
+  const appChannels = /^\/api\/apps\/([^/]+)\/channels$/.exec(pathname);
+  if (appChannels !== null) {
+    const appId = decodeSegment(appChannels[1] ?? "");
+    if (appId === null) return errorJson(400, "invalid_id");
+    if (method === "GET") return listAppChannels(appId, db);
+    if (method === "POST") return createAppChannel(appId, request, db);
+    return errorJson(405, "method_not_allowed", { allow: "GET, POST" });
+  }
+
+  const appById = /^\/api\/apps\/([^/]+)$/.exec(pathname);
+  if (appById !== null) {
+    const appId = decodeSegment(appById[1] ?? "");
+    if (appId === null) return errorJson(400, "invalid_id");
+    if (method === "PATCH") return updateApp(appId, request, db);
+    if (method === "DELETE") return deleteApp(appId, db);
+    return errorJson(405, "method_not_allowed", { allow: "PATCH, DELETE" });
+  }
+
+  // Connections
+  if (pathname === "/api/connections") {
+    if (method === "GET") return listConnections(db);
+    if (method === "POST") return createConnection(request, env, db);
+    return errorJson(405, "method_not_allowed", { allow: "GET, POST" });
+  }
+
+  const connById = /^\/api\/connections\/([^/]+)$/.exec(pathname);
+  if (connById !== null) {
+    const connectionId = decodeSegment(connById[1] ?? "");
+    if (connectionId === null) return errorJson(400, "invalid_id");
+    if (method === "PATCH") return updateConnection(connectionId, request, env, db);
+    if (method === "DELETE") return deleteConnection(connectionId, db);
+    return errorJson(405, "method_not_allowed", { allow: "PATCH, DELETE" });
+  }
+
+  // Channels by ID
+  const channelById = /^\/api\/channels\/([^/]+)$/.exec(pathname);
+  if (channelById !== null) {
+    const channelId = decodeSegment(channelById[1] ?? "");
+    if (channelId === null) return errorJson(400, "invalid_id");
+    if (method === "PATCH") return updateChannel(channelId, request, db);
+    if (method === "DELETE") return deleteChannel(channelId, db);
+    return errorJson(405, "method_not_allowed", { allow: "PATCH, DELETE" });
+  }
+
+  return errorJson(404, "not_found");
+}

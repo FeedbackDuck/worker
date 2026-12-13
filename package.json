@@ -9,6 +9,9 @@
     "dev": "wrangler dev",
     "build": "node scripts/ensure-apps.mjs",
     "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply feedback-duck --local",
+    "db:migrate:remote": "wrangler d1 migrations apply feedback-duck --remote",
+    "migrate:apps-json": "bun run scripts/migrate-apps-json.ts",
     "setup:github-app": "bun run scripts/setup-github-app.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json --noEmit",
     "check": "biome check .",
@@ -48,6 +51,7 @@
     "wrangler": "4.171.0"
   },
   "dependencies": {
-    "aws4fetch": "1.0.20"
+    "aws4fetch": "1.0.20",
+    "jose": "^6.3.1"
   }
 }
