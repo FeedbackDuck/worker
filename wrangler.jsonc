@@ -6,6 +6,12 @@
   "build": {
     "command": "node scripts/ensure-apps.mjs"
   },
+  // Built Dashboard SPA served from Workers Static Assets (0 Worker CPU).
+  "assets": {
+    "directory": "./dist/dashboard",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/v2/*", "/api/*"]
+  },
   // Keep workers.dev and preview URLs off. Serve through your custom domain.
   "workers_dev": false,
   "preview_urls": false,

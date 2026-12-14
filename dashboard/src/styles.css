@@ -1,0 +1,142 @@
+@import "tailwindcss";
+
+/* Approved Direction B (Duck Press Triage Workbench) tokens — ColorHunt f7f7f7ffb22c854836000000 */
+:root {
+  --fd-canvas: #ffffff;
+  --fd-surface: #ffffff;
+  --fd-inset: #f7f7f7;
+  --fd-border: #d4d7dd;
+  --fd-rule: #1b2028;
+  --fd-ink: #1b2028;
+  --fd-ink-2: #3a3f47;
+  --fd-muted: #5c626b;
+  --fd-accent: #f5b722;
+  --fd-on-accent: #1b2028;
+  --fd-accent-block: #1b2028;
+  --fd-bill: #e66024;
+  --fd-ok: #176b3a;
+  --fd-danger: #b42318;
+}
+
+:root[data-theme="dark"] {
+  --fd-canvas: #14171c;
+  --fd-surface: #1b2028;
+  --fd-inset: #202630;
+  --fd-border: #353d4b;
+  --fd-rule: #465062;
+  --fd-ink: #f7f7f7;
+  --fd-ink-2: #ced3dc;
+  --fd-muted: #98a0ad;
+  --fd-accent: #f5b722;
+  --fd-on-accent: #1b2028;
+  --fd-accent-block: #e66024;
+  --fd-bill: #e66024;
+  --fd-ok: #4ade80;
+  --fd-danger: #f87171;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--fd-canvas);
+    color: var(--fd-ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--fd-accent-block);
+    outline-offset: 1px;
+  }
+}
+
+.fd-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 11px;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 3px;
+  border: 1px solid var(--fd-border);
+  background-color: var(--fd-inset);
+  color: var(--fd-ink);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fd-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.fd-btn:hover:not(:disabled) {
+  border-color: var(--fd-rule);
+}
+
+.fd-btn-primary {
+  background-color: var(--fd-accent);
+  color: var(--fd-on-accent);
+  border: 1px solid var(--fd-accent-block);
+}
+
+.fd-btn-danger {
+  color: var(--fd-danger);
+  border-color: var(--fd-danger);
+  background-color: var(--fd-surface);
+}
+
+.fd-input {
+  width: 100%;
+  padding: 6px 10px;
+  font-size: 13px;
+  border-radius: 3px;
+  border: 1px solid var(--fd-border);
+  background-color: var(--fd-surface);
+  color: var(--fd-ink);
+}
+
+.fd-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-radius: 3px;
+  border: 1px solid var(--fd-border);
+  background-color: var(--fd-surface);
+  color: var(--fd-ink);
+}
+
+.fd-tag-bug {
+  border-color: var(--fd-bill);
+  color: var(--fd-bill);
+}
+
+.fd-tag-idea {
+  border-color: var(--fd-accent-block);
+}
+
+dialog::backdrop {
+  background-color: rgba(20, 23, 28, 0.78);
+}
