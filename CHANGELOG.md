@@ -2,6 +2,31 @@
 
 All notable changes to this project are in this file.
 
+## 5.0.0 — 2026-12-14
+
+This release adds Cloudflare D1 storage, a built-in Dashboard SPA on Workers Static Assets, dual-mode authentication, and multi-channel one-way fan-out while staying 100% wire-compatible with SDK `v3.x`.
+
+### Added
+
+- **Built-in Dashboard SPA (`dashboard/`):** Preact + Vite + Tailwind v4 app served via Workers Static Assets (`not_found_handling: "single-page-application"`, `run_worker_first: ["/v2/*", "/api/*"]`, zero Worker CPU for UI navigation/assets). Includes Inbox with SQLite FTS5 search, multi-facet filters, bulk triage, CSV/JSON export (with spreadsheet formula neutralization), inline screenshot lightbox, audio/video players with 90-day expiry fallback, private internal notes, Apps manager, Connections & Channels manager, and Settings.
+- **Cloudflare D1 schema (`migrations/0001_init.sql`):** 7 tables (`settings`, `apps`, `connections`, `app_channels`, `reports`, `report_notes`, `report_deliveries`) plus `reports_fts` with column-scoped `AFTER UPDATE OF title, message, email` trigger.
+- **Dual-mode auth + fallback `/setup`:** Cloudflare Access RS256 JWKS verification (`jose`), built-in `DASHBOARD_PASSWORD` signed `HttpOnly` cookie (`RL_AUTH` rate limit: 5/60 s), and one-time `/api/setup` with optional `SETUP_TOKEN` that locks permanently to `404` once configured.
+- **AES-256-GCM Secret Vault (`ENCRYPTION_KEY`):** Encrypts reusable provider credentials in D1 (`v1:<iv>:<ct>`). API responses return masked hints only.
+- **Channel Plugin Engine & Delivery Outbox:** One-way fan-out to 0..N channels per app via `ctx.waitUntil()`, exponential-backoff retries (`1m`, `5m`, `30m`, `2h`, `12h`, max 5 attempts) via 5-minute Cron Trigger, manual Retry, and manual Push to any enabled channel.
+- **Wave 1 Channel Adapters:**
+  - **GitHub Issues:** Supports env-default GitHub App secrets, encrypted D1 GitHub App PEM, or fine-grained PAT. Preserves live public-repo PII/media stripping strictly on outbound public GitHub issues.
+  - **Linear:** GraphQL `issueCreate` mutation (`teamId`, optional `labelIds`/`priority`, sanitized Markdown).
+  - **Jira Cloud:** REST API v3 `POST /rest/api/3/issue` with Basic Auth and deterministic Atlassian Document Format (ADF v1) builder.
+  - **GitLab Issues:** REST API v4 supporting `gitlab.com` and SSRF-checked self-hosted GitLab hosts.
+  - **HMAC Generic Webhook:** Versioned JSON envelope with `X-Feedback-Duck-Timestamp`, `X-Feedback-Duck-Signature-256`, and strict SSRF guard (HTTPS-only, private/loopback/metadata IP blocking, redirects disabled).
+- **Idempotent `apps.json` importer:** `bun run migrate:apps-json` imports existing `apps.json` entries into D1 `apps`, auto-wires the env-default GitHub connection, and creates per-app GitHub channels.
+- **Upgrade guide:** Added `UPGRADING.md` covering `v4.x` to `v5.0.0`.
+
+### Compatibility
+
+- Existing SDK `v3.x` apps (`POST /v2/uploads`, `POST /v2/feedback` JSON + legacy multipart, `GET /v2/{s,a,v}/*`) require zero client changes.
+- Stateless GitHub-only deployments that do not want D1 can stay on `v4.0.2`.
+
 ## 4.0.2 — 2026-12-08
 
 ### Performance
