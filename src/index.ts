@@ -1,7 +1,11 @@
 import { handleApiRequest } from "./api/router";
+import { parseJsonSafe } from "./api/shared";
 import { type AppLookup, isKnownOrigin, lookupApp } from "./apps";
 import { decodeText, readCappedBody } from "./body";
+import { deriveStoredTitle } from "./channels/format";
 import { type FeedbackV2, MEDIA_KINDS, type MediaKind, parseReport } from "./contract";
+import { runScheduledTasks } from "./delivery/cron";
+import { dispatchDeliveryIds, loadEnabledChannelsForApp } from "./delivery/dispatch";
 import type { Env } from "./env";
 import { evictInstallationToken, getInstallationToken, type WaitUntil } from "./github/app-auth";
 import { createIssue, GitHubApiError, getRepoVisibility } from "./github/issues";
@@ -302,6 +306,128 @@ function splitRepo(repo: string): { owner: string; repo: string } | null {
 }
 
 // Guards, rate limits, and the issue call. Both body paths end here.
+async function submitReportToD1(
+  request: Request,
+  env: Env,
+  db: D1Database,
+  report: FeedbackV2,
+  media: Media,
+  fetchImpl: typeof fetch,
+  waitUntil?: WaitUntil | undefined,
+): Promise<Response> {
+  const { appId, installId, reportId } = report;
+
+  const appRow = await db
+    .prepare("SELECT id, enabled, origins_json FROM apps WHERE id = ?")
+    .bind(appId)
+    .first<{ id: string; enabled: number; origins_json: string }>();
+  if (appRow === null || appRow.enabled !== 1) {
+    return errorJson(403, "app_not_allowed");
+  }
+
+  const origins = parseJsonSafe<string[]>(appRow.origins_json, []);
+  const origin = request.headers.get("origin");
+  if (!originAllowed(origins, origin)) {
+    return errorJson(403, "origin_not_allowed");
+  }
+  const cors = corsHeaders(origin);
+
+  if (!(await checkLimits(env, appId, installId))) {
+    return errorJson(429, "rate_limited", {
+      ...cors,
+      "retry-after": RETRY_AFTER_SECONDS,
+    });
+  }
+
+  // Idempotency: SDK retries with the same reportId must not duplicate deliveries.
+  const existing = await db.prepare("SELECT id FROM reports WHERE id = ?").bind(reportId).first();
+  if (existing !== null) {
+    return json(201, { ok: true, reportId }, cors);
+  }
+
+  const state: MediaState = { stored: {}, failed: {}, uploaded: {} };
+  try {
+    for (const kind of MEDIA_KINDS) {
+      await prepareMediaKind(env, report, kind, media, state);
+    }
+  } catch (error) {
+    if (error instanceof MediaError) {
+      return errorJson(400, error.error, cors);
+    }
+    return errorJson(502, "upstream_failed", cors);
+  }
+
+  const title = deriveStoredTitle(report, state.stored.audio?.seconds, state.stored.video?.seconds);
+  const nowIso = new Date().toISOString();
+  const channels = await loadEnabledChannelsForApp(db, appId, report.type);
+  const deliveryIds: string[] = [];
+
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO reports
+          (id, app_id, type, title, message, email, status, platform, os_version, app_version, build, locale,
+           screenshot_key, audio_key, audio_seconds, video_key, video_seconds, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        reportId,
+        appId,
+        report.type,
+        title,
+        report.message,
+        report.email ?? null,
+        report.diagnostics.platform,
+        report.diagnostics.osVersion,
+        report.diagnostics.appVersion,
+        report.diagnostics.build,
+        report.diagnostics.locale,
+        state.stored.screenshot?.key ?? null,
+        state.stored.audio?.key ?? null,
+        state.stored.audio?.seconds ?? null,
+        state.stored.video?.key ?? null,
+        state.stored.video?.seconds ?? null,
+        nowIso,
+        nowIso,
+      ),
+  ];
+
+  for (const ch of channels) {
+    const deliveryId = crypto.randomUUID();
+    deliveryIds.push(deliveryId);
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO report_deliveries
+            (id, report_id, channel_id, channel_kind, channel_name, status, attempt_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
+        )
+        .bind(
+          deliveryId,
+          reportId,
+          ch.channel_id,
+          ch.connection_kind,
+          ch.channel_name,
+          nowIso,
+          nowIso,
+        ),
+    );
+  }
+
+  await db.batch(statements);
+
+  if (deliveryIds.length > 0) {
+    const dispatchWork = dispatchDeliveryIds(db, deliveryIds, env, fetchImpl, waitUntil);
+    if (waitUntil !== undefined) {
+      waitUntil(dispatchWork);
+    } else {
+      await dispatchWork;
+    }
+  }
+
+  return json(201, { ok: true, reportId }, cors);
+}
+
 async function submitReport(
   request: Request,
   env: Env,
@@ -311,6 +437,9 @@ async function submitReport(
   fetchImpl: typeof fetch,
   waitUntil?: WaitUntil | undefined,
 ): Promise<Response> {
+  if (env.DB !== undefined && lookup === lookupApp) {
+    return submitReportToD1(request, env, env.DB, report, media, fetchImpl, waitUntil);
+  }
   const { appId, installId, reportId } = report;
 
   // Kill switch: unknown or disabled app.
@@ -498,6 +627,52 @@ export async function handleUploads(
   }
 
   const { appId, installId, reportId, files } = parsed.value;
+
+  // v5 D1 path: resolve app from D1 and allow direct uploads for any enabled app.
+  // Public GitHub repo privacy is enforced on outbound GitHub delivery.
+  if (env.DB !== undefined && lookup === lookupApp) {
+    const appRow = await env.DB.prepare("SELECT id, enabled, origins_json FROM apps WHERE id = ?")
+      .bind(appId)
+      .first<{ id: string; enabled: number; origins_json: string }>();
+    if (appRow === null || appRow.enabled !== 1) {
+      return errorJson(403, "app_not_allowed");
+    }
+    const origins = parseJsonSafe<string[]>(appRow.origins_json, []);
+    const origin = request.headers.get("origin");
+    if (!originAllowed(origins, origin)) {
+      return errorJson(403, "origin_not_allowed");
+    }
+    const cors = corsHeaders(origin);
+    const config = presignConfig(env);
+    if (config === null) {
+      return errorJson(503, "uploads_not_configured", cors);
+    }
+    if (!(await checkUploadLimit(env, appId, installId))) {
+      return errorJson(429, "rate_limited", {
+        ...cors,
+        "retry-after": RETRY_AFTER_SECONDS,
+      });
+    }
+    const now = Date.now();
+    const uploads = [];
+    for (const file of files) {
+      const id = randomHex16();
+      const signed = await presignUpload(
+        config,
+        { kind: file.kind, id, appId, reportId, size: file.size },
+        now,
+      );
+      uploads.push({
+        kind: signed.kind,
+        id: signed.id,
+        url: signed.url,
+        method: signed.method,
+        headers: signed.headers,
+        expiresAt: signed.expiresAt,
+      });
+    }
+    return json(201, { ok: true, uploads }, cors);
+  }
 
   // Same guards and order as the report route.
   const app = lookup(appId);
@@ -767,7 +942,39 @@ async function handleMediaRange(
   return new Response(object.body, { status: 206, headers });
 }
 
+async function isKnownOriginForEnv(origin: string, env: Env): Promise<boolean> {
+  if (env.DB === undefined) {
+    return isKnownOrigin(origin);
+  }
+  const rows = await env.DB.prepare("SELECT origins_json FROM apps WHERE enabled = 1").all<{
+    origins_json: string;
+  }>();
+  for (const row of rows.results) {
+    const origins = parseJsonSafe<string[]>(row.origins_json, []);
+    if (origins.includes(origin)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function handlePreflightForEnv(request: Request, env: Env): Promise<Response> {
+  const origin = request.headers.get("origin");
+  if (origin === null || !(await isKnownOriginForEnv(origin, env))) {
+    return errorJson(403, "origin_not_allowed");
+  }
+  return preflightResponse(origin);
+}
+
 export default {
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<void> {
+    ctx.waitUntil(runScheduledTasks(env));
+  },
+
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
     // Tests call fetch without a context. Production always passes one.
@@ -818,7 +1025,7 @@ export default {
         case "POST":
           return handleUploads(request, env, lookupApp, fetch, waitUntil);
         case "OPTIONS":
-          return handlePreflight(request);
+          return handlePreflightForEnv(request, env);
         default:
           return errorJson(405, "method_not_allowed", { allow: ALLOW });
       }

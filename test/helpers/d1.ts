@@ -84,6 +84,15 @@ export function makeDashboardEnv(overrides: DashboardEnvOverrides = {}): Env {
     GITHUB_APP_PRIVATE_KEY: "",
     ENCRYPTION_KEY: TEST_MASTER_KEY_B64,
     DASHBOARD_PASSWORD: "super-secret-admin-pass",
+    RL_INSTALL: {
+      limit: async () => ({ success: true }),
+    } as unknown as RateLimit,
+    RL_APP: {
+      limit: async () => ({ success: true }),
+    } as unknown as RateLimit,
+    RL_UPLOAD: {
+      limit: async () => ({ success: true }),
+    } as unknown as RateLimit,
     RL_AUTH: {
       limit: async () => ({ success: true }),
     } as unknown as RateLimit,
