@@ -1,6 +1,7 @@
 // Dashboard CRUD handlers for /api/connections (reusable encrypted provider credentials).
 // Never returns secret_enc or raw plaintext secrets to clients.
 
+import { assertSafeHttpsUrl, SsrfError } from "../channels/ssrf";
 import { encryptSecret, maskSecret, VaultError } from "../crypto/vault";
 import type { Env } from "../env";
 import { errorJson, json } from "../http";
@@ -69,6 +70,10 @@ export async function createConnection(
   const config = body.config === undefined ? {} : body.config;
   if (!isPlainObject(config)) {
     return errorJson(400, "invalid_config");
+  }
+  const urlCheck = validateConnectionUrls(body.kind, config);
+  if (urlCheck !== null) {
+    return errorJson(400, urlCheck);
   }
   const configJson = JSON.stringify(config);
   if (configJson.length > 8192) {
@@ -159,6 +164,10 @@ export async function updateConnection(
     if (!isPlainObject(body.config)) {
       return errorJson(400, "invalid_config");
     }
+    const urlCheck = validateConnectionUrls(existing.kind, body.config);
+    if (urlCheck !== null) {
+      return errorJson(400, urlCheck);
+    }
     configJson = JSON.stringify(body.config);
     if (configJson.length > 8192) {
       return errorJson(400, "config_too_large");
@@ -213,6 +222,27 @@ export async function updateConnection(
       channel_count: count?.count ?? 0,
     }),
   });
+}
+
+function validateConnectionUrls(kind: string, config: Record<string, unknown>): string | null {
+  try {
+    if (kind === "webhook" && typeof config.url === "string" && config.url.trim().length > 0) {
+      assertSafeHttpsUrl(config.url);
+    }
+    if (
+      kind === "gitlab" &&
+      typeof config.baseUrl === "string" &&
+      config.baseUrl.trim().length > 0
+    ) {
+      assertSafeHttpsUrl(config.baseUrl);
+    }
+    if (kind === "jira" && typeof config.siteUrl === "string" && config.siteUrl.trim().length > 0) {
+      assertSafeHttpsUrl(config.siteUrl);
+    }
+  } catch (error) {
+    return error instanceof SsrfError ? error.message : "invalid_url";
+  }
+  return null;
 }
 
 export async function deleteConnection(connectionId: string, db: D1Database): Promise<Response> {

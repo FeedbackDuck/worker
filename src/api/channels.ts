@@ -1,5 +1,6 @@
 // Dashboard CRUD handlers for per-app channels (/api/apps/:appId/channels and /api/channels/:id).
 
+import { assertSafeHttpsUrl, SsrfError } from "../channels/ssrf";
 import { errorJson, json } from "../http";
 import {
   isPlainObject,
@@ -109,6 +110,17 @@ export async function createAppChannel(
   if (!isPlainObject(body.target)) {
     return errorJson(400, "invalid_target");
   }
+  if (
+    connection.kind === "webhook" &&
+    typeof body.target.url === "string" &&
+    body.target.url.trim().length > 0
+  ) {
+    try {
+      assertSafeHttpsUrl(body.target.url);
+    } catch (error) {
+      return errorJson(400, error instanceof SsrfError ? error.message : "invalid_url");
+    }
+  }
   const targetJson = JSON.stringify(body.target);
   if (targetJson.length > 4096) {
     return errorJson(400, "target_too_large");
@@ -199,6 +211,17 @@ export async function updateChannel(
   if (body.target !== undefined) {
     if (!isPlainObject(body.target)) {
       return errorJson(400, "invalid_target");
+    }
+    if (
+      existing.connection_kind === "webhook" &&
+      typeof body.target.url === "string" &&
+      body.target.url.trim().length > 0
+    ) {
+      try {
+        assertSafeHttpsUrl(body.target.url);
+      } catch (error) {
+        return errorJson(400, error instanceof SsrfError ? error.message : "invalid_url");
+      }
     }
     targetJson = JSON.stringify(body.target);
     if (targetJson.length > 4096) {
