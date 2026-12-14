@@ -9,8 +9,9 @@ import {
   handleSetupComplete,
   handleSetupStatus,
 } from "../auth/guard";
+import { createManualDeliveryAndDispatch, executeDelivery } from "../delivery/dispatch";
 import type { Env } from "../env";
-import { errorJson } from "../http";
+import { errorJson, json } from "../http";
 import { createApp, deleteApp, listApps, updateApp } from "./apps";
 import { createAppChannel, deleteChannel, listAppChannels, updateChannel } from "./channels";
 import {
@@ -29,7 +30,12 @@ import {
   listReports,
   updateReport,
 } from "./reports";
+import { readJsonBody } from "./shared";
 import { getSettings, getStats, updateSettings } from "./stats-settings";
+
+export type ApiOptions = AuthOptions & {
+  fetchImpl?: typeof fetch;
+};
 
 function decodeSegment(raw: string): string | null {
   try {
@@ -43,8 +49,9 @@ function decodeSegment(raw: string): string | null {
 export async function handleApiRequest(
   request: Request,
   env: Env,
-  options: AuthOptions = {},
+  options: ApiOptions = {},
 ): Promise<Response> {
+  const fetchImpl = options.fetchImpl ?? fetch;
   if (env.DB === undefined) {
     return errorJson(503, "db_not_configured");
   }
@@ -130,6 +137,30 @@ export async function handleApiRequest(
     return method === "POST"
       ? addReportNote(reportId, request, principal, db)
       : errorJson(405, "method_not_allowed", { allow: "POST" });
+  }
+
+  const reportDeliver = /^\/api\/reports\/([^/]+)\/deliver$/.exec(pathname);
+  if (reportDeliver !== null) {
+    const reportId = decodeSegment(reportDeliver[1] ?? "");
+    if (reportId === null) return errorJson(400, "invalid_id");
+    if (method !== "POST") return errorJson(405, "method_not_allowed", { allow: "POST" });
+    const body = await readJsonBody(request);
+    if (body instanceof Response) return body;
+    const channelId = typeof body.channelId === "string" ? body.channelId.trim() : "";
+    if (channelId.length === 0) return errorJson(400, "invalid_channel_id");
+    const outcome = await createManualDeliveryAndDispatch(db, reportId, channelId, env, fetchImpl);
+    if (!outcome.ok) return errorJson(404, outcome.code);
+    return json(200, { ok: true, delivery: outcome });
+  }
+
+  const deliveryRetry = /^\/api\/deliveries\/([^/]+)\/retry$/.exec(pathname);
+  if (deliveryRetry !== null) {
+    const deliveryId = decodeSegment(deliveryRetry[1] ?? "");
+    if (deliveryId === null) return errorJson(400, "invalid_id");
+    if (method !== "POST") return errorJson(405, "method_not_allowed", { allow: "POST" });
+    const outcome = await executeDelivery(db, deliveryId, env, fetchImpl);
+    if (outcome.status === "not_found") return errorJson(404, "not_found");
+    return json(200, { ok: true, delivery: { deliveryId, ...outcome } });
   }
 
   const reportById = /^\/api\/reports\/([^/]+)$/.exec(pathname);
