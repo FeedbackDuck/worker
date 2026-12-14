@@ -2,37 +2,33 @@
 
 # Feedback Duck Worker
 
-A stateless Cloudflare Worker that turns in-app feedback into GitHub issues.
-Apps ask for upload links, send their files straight to R2, then post one JSON report. The Worker reads no media bytes and keeps no database.
-GitHub stores all report text. Cloudflare R2 stores private-repo screenshots, voice notes, and screen videos.
+A self-hosted Cloudflare Worker that stores in-app feedback in D1, serves a built-in triage Dashboard on Workers Static Assets, stores screenshots/voice/video in R2, and fans out reports to GitHub, Linear, Jira Cloud, GitLab, and HMAC webhooks.
+
+Existing SDK `v3.x` clients work with zero wire changes. Looking for the stateless GitHub-only Worker without D1? Pin tag `v4.0.2`. Upgrading from `v4.x`? See [UPGRADING.md](UPGRADING.md).
 
 - **Website:** https://feedbackduck.eslamx.com
-- **Mobile SDKs (iOS & Android):** https://github.com/FeedbackDuck/sdk
+- **Mobile SDKs (iOS, Android, Flutter, React Native):** https://github.com/FeedbackDuck/sdk
 
 ## Deploy with one click
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/FeedbackDuck/worker)
 
-The button copies this repository to your GitHub account, creates the R2 bucket and rate limits, and deploys the Worker. The Worker has no public URL yet: `workers_dev` is off on purpose. Finish these steps in your copy:
+The button copies this repository to your GitHub account, creates the D1 database, R2 bucket, and rate limits, builds the Preact Dashboard SPA, and deploys the Worker. `workers_dev` is off on purpose. Finish these steps in your copy:
 
-1. Run `bun run setup:github-app` to create your own GitHub App. Install it on the repos that get feedback.
-2. Run the two `wrangler secret put` commands that the setup prints (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`).
-3. Copy `apps.example.json` to `apps.json` and add your apps. `apps.json` is in `.gitignore`, so commit it with `git add -f apps.json`. Keep your copy private if you do not want to show your app list.
-4. Add a custom domain under `routes` in `wrangler.jsonc` (see [Add a custom domain](#4-add-a-custom-domain)) and set `MEDIA_BASE_URL` to `https://<your-domain>`.
-5. Create an R2 API token (see [Direct uploads and R2](#direct-uploads-and-r2)) and set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`.
-6. Push. Cloudflare Workers Builds deploys the new version. Send a test with `scripts/smoke.sh`.
+1. Apply the D1 schema: `bun run db:migrate:remote`.
+2. Set `ENCRYPTION_KEY` (`openssl rand -base64 32 | bunx wrangler secret put ENCRYPTION_KEY`) to encrypt integration tokens in D1.
+3. Configure Dashboard auth: set `DASHBOARD_PASSWORD` (`wrangler secret put`), configure Cloudflare Access (`CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`), or open `/` once to complete first-run browser `/setup` (locks to `404` once saved).
+4. Add a custom domain under `routes` in `wrangler.jsonc` and set `MEDIA_BASE_URL` to `https://<your-domain>`.
+5. Optional for media uploads: set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`.
+6. Optional for GitHub App: run `bun run setup:github-app` and set `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY`, or add GitHub / Linear / Jira Cloud / GitLab / Webhook connections inside the Dashboard UI.
 
 ## How it works
 
-1. The app sends `POST /v2/uploads` with a JSON list of files. The Worker returns one presigned R2 PUT URL per file and one ID per file.
-2. The app PUTs each file straight to R2 with the returned headers. The bytes never touch the Worker.
-3. The app sends `POST /v2/feedback` with a JSON report and the media IDs. The report matches `contract/feedback.v2.schema.json`.
-4. The Worker checks the report, the `appId` in `apps.json`, and two rate limits.
-5. The Worker signs a GitHub App JWT with WebCrypto and gets an installation token.
-6. The Worker checks the repository `private` flag. For each media ID it reads the first 64 KiB of the R2 object, plus a few small range reads. It drops `email`, `screenshot`, `audio`, and `video` for public repositories.
-7. The Worker creates a labeled GitHub issue and returns `201`. For public repositories, the response also carries `issueUrl`. The SDK shows it as a "View on GitHub" link on the thanks step.
-
-An older SDK can still send `POST /v2/feedback` with a `multipart/form-data` body. The multipart form carries the report, an optional screenshot, and an optional voice note. It has no `video` part in v4.
+1. The app sends `POST /v2/uploads` for write-once presigned R2 PUT URLs and uploads screenshots, voice notes, or screen videos straight to R2.
+2. The app sends `POST /v2/feedback` with the JSON report and media IDs.
+3. The Worker validates the payload, checks `apps` in D1 and rate limits, persists the report and matching channel deliveries in one `db.batch()`, and returns `201`.
+4. `ctx.waitUntil()` dispatches enabled channels in parallel (GitHub, Linear, Jira Cloud v3 ADF, GitLab, HMAC Webhook). Failed retryable deliveries retry on a 5-minute Cron schedule with exponential backoff.
+5. Owners triage reports, search via SQLite FTS5, play media inline, add private notes, retry failed deliveries, and manage apps and channels in the Dashboard served at `/` from Workers Static Assets (zero Worker CPU).
 
 ## Manual deployment
 

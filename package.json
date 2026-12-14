@@ -1,6 +1,6 @@
 {
   "name": "feedback-duck-worker",
-  "version": "4.0.2",
+  "version": "5.0.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -41,6 +41,21 @@
       },
       "R2_SECRET_ACCESS_KEY": {
         "description": "R2 API token secret access key with Object Read & Write on the media bucket."
+      },
+      "ENCRYPTION_KEY": {
+        "description": "32-byte base64 master key (`openssl rand -base64 32`) used to encrypt channel credentials in D1 with AES-256-GCM."
+      },
+      "DASHBOARD_PASSWORD": {
+        "description": "Optional admin password for Dashboard login. Omit to use Cloudflare Access or one-time browser /setup."
+      },
+      "CF_ACCESS_TEAM_DOMAIN": {
+        "description": "Optional Cloudflare Zero Trust team domain (for example `https://myteam.cloudflareaccess.com`) for Dashboard SSO."
+      },
+      "CF_ACCESS_AUD": {
+        "description": "Optional Cloudflare Access application Audience (AUD) tag."
+      },
+      "SETUP_TOKEN": {
+        "description": "Optional one-time bootstrap token required on POST /api/setup before the first password is saved."
       }
     }
   },

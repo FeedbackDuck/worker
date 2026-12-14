@@ -4,7 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-02",
   "build": {
-    "command": "node scripts/ensure-apps.mjs"
+    "command": "node scripts/ensure-apps.mjs && bun run build:dashboard"
   },
   // Built Dashboard SPA served from Workers Static Assets (0 Worker CPU).
   "assets": {
