@@ -7,10 +7,15 @@
   "repository": "https://github.com/FeedbackDuck/worker",
   "scripts": {
     "dev": "wrangler dev",
-    "build": "node scripts/ensure-apps.mjs",
-    "deploy": "wrangler deploy",
+    "dev:dashboard": "vite --config dashboard/vite.config.ts",
+    "build:dashboard": "vite build --config dashboard/vite.config.ts",
+    "build": "node scripts/ensure-apps.mjs && bun run build:dashboard",
+    "deploy": "bun run build:dashboard && wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply feedback-duck --local",
+    "db:migrate:remote": "wrangler d1 migrations apply feedback-duck --remote",
+    "migrate:apps-json": "bun run scripts/migrate-apps-json.ts",
     "setup:github-app": "bun run scripts/setup-github-app.ts",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json --noEmit && tsc -p tsconfig.dashboard.json --noEmit",
     "check": "biome check .",
     "test": "vitest run"
   },
@@ -43,11 +48,17 @@
     "@biomejs/biome": "2.6.10",
     "@cloudflare/vitest-plugin": "1.10.3",
     "@cloudflare/workers-types": "5.20261202.1",
+    "@preact/preset-vite": "^2.10.6",
+    "@tailwindcss/vite": "^4.3.5",
+    "preact": "^11.3.0",
+    "tailwindcss": "^4.3.5",
     "typescript": "7.0.2",
+    "vite": "^8.4.3",
     "vitest": "5.1.2",
     "wrangler": "4.171.0"
   },
   "dependencies": {
-    "aws4fetch": "1.0.20"
+    "aws4fetch": "1.0.20",
+    "jose": "^6.3.1"
   }
 }
