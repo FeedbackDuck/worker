@@ -9,6 +9,8 @@ import {
   handleSetupComplete,
   handleSetupStatus,
 } from "../auth/guard";
+import { getChannelAdapter } from "../channels/registry";
+import { decryptSecret } from "../crypto/vault";
 import { createManualDeliveryAndDispatch, executeDelivery } from "../delivery/dispatch";
 import type { Env } from "../env";
 import { errorJson, json } from "../http";
@@ -30,7 +32,7 @@ import {
   listReports,
   updateReport,
 } from "./reports";
-import { readJsonBody } from "./shared";
+import { isChannelKind, parseJsonSafe, readJsonBody } from "./shared";
 import { getSettings, getStats, updateSettings } from "./stats-settings";
 
 export type ApiOptions = AuthOptions & {
@@ -205,6 +207,14 @@ export async function handleApiRequest(
     return errorJson(405, "method_not_allowed", { allow: "GET, POST" });
   }
 
+  const connTest = /^\/api\/connections\/([^/]+)\/test$/.exec(pathname);
+  if (connTest !== null) {
+    const connectionId = decodeSegment(connTest[1] ?? "");
+    if (connectionId === null) return errorJson(400, "invalid_id");
+    if (method !== "POST") return errorJson(405, "method_not_allowed", { allow: "POST" });
+    return handleTestConnection(connectionId, env, db, fetchImpl);
+  }
+
   const connById = /^\/api\/connections\/([^/]+)$/.exec(pathname);
   if (connById !== null) {
     const connectionId = decodeSegment(connById[1] ?? "");
@@ -212,6 +222,14 @@ export async function handleApiRequest(
     if (method === "PATCH") return updateConnection(connectionId, request, env, db);
     if (method === "DELETE") return deleteConnection(connectionId, db);
     return errorJson(405, "method_not_allowed", { allow: "PATCH, DELETE" });
+  }
+
+  const channelTest = /^\/api\/channels\/([^/]+)\/test$/.exec(pathname);
+  if (channelTest !== null) {
+    const channelId = decodeSegment(channelTest[1] ?? "");
+    if (channelId === null) return errorJson(400, "invalid_id");
+    if (method !== "POST") return errorJson(405, "method_not_allowed", { allow: "POST" });
+    return handleTestChannel(channelId, env, db, fetchImpl);
   }
 
   // Channels by ID
@@ -225,4 +243,106 @@ export async function handleApiRequest(
   }
 
   return errorJson(404, "not_found");
+}
+
+async function handleTestConnection(
+  connectionId: string,
+  env: Env,
+  db: D1Database,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  const row = await db
+    .prepare(
+      "SELECT id, kind, name, config_json, secret_enc, is_env_default FROM connections WHERE id = ?",
+    )
+    .bind(connectionId)
+    .first<{
+      id: string;
+      kind: string;
+      name: string;
+      config_json: string;
+      secret_enc: string | null;
+      is_env_default: number;
+    }>();
+  if (row === null || !isChannelKind(row.kind)) {
+    return errorJson(404, "not_found");
+  }
+  let secret: string | null = null;
+  if (row.secret_enc !== null && row.secret_enc.length > 0) {
+    try {
+      secret = await decryptSecret(row.secret_enc, env.ENCRYPTION_KEY);
+    } catch {
+      return errorJson(503, "secret_decrypt_failed");
+    }
+  }
+  const adapter = getChannelAdapter(row.kind);
+  const result = await adapter.test({
+    connection: {
+      id: row.id,
+      kind: row.kind,
+      name: row.name,
+      config: parseJsonSafe<Record<string, unknown>>(row.config_json, {}),
+      secret,
+      isEnvDefault: row.is_env_default === 1,
+    },
+    env,
+    fetchImpl,
+  });
+  return json(200, { ok: result.ok, result });
+}
+
+async function handleTestChannel(
+  channelId: string,
+  env: Env,
+  db: D1Database,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  const row = await db
+    .prepare(
+      `SELECT
+        ac.id AS channel_id, ac.target_json,
+        c.id AS conn_id, c.kind AS conn_kind, c.name AS conn_name,
+        c.config_json AS conn_config_json, c.secret_enc AS conn_secret_enc,
+        c.is_env_default AS conn_is_env_default
+       FROM app_channels ac
+       JOIN connections c ON c.id = ac.connection_id
+       WHERE ac.id = ?`,
+    )
+    .bind(channelId)
+    .first<{
+      channel_id: string;
+      target_json: string;
+      conn_id: string;
+      conn_kind: string;
+      conn_name: string;
+      conn_config_json: string;
+      conn_secret_enc: string | null;
+      conn_is_env_default: number;
+    }>();
+  if (row === null || !isChannelKind(row.conn_kind)) {
+    return errorJson(404, "not_found");
+  }
+  let secret: string | null = null;
+  if (row.conn_secret_enc !== null && row.conn_secret_enc.length > 0) {
+    try {
+      secret = await decryptSecret(row.conn_secret_enc, env.ENCRYPTION_KEY);
+    } catch {
+      return errorJson(503, "secret_decrypt_failed");
+    }
+  }
+  const adapter = getChannelAdapter(row.conn_kind);
+  const result = await adapter.test({
+    connection: {
+      id: row.conn_id,
+      kind: row.conn_kind,
+      name: row.conn_name,
+      config: parseJsonSafe<Record<string, unknown>>(row.conn_config_json, {}),
+      secret,
+      isEnvDefault: row.conn_is_env_default === 1,
+    },
+    target: parseJsonSafe<Record<string, unknown>>(row.target_json, {}),
+    env,
+    fetchImpl,
+  });
+  return json(200, { ok: result.ok, result });
 }
