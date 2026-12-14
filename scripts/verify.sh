@@ -9,6 +9,9 @@ bun install --frozen-lockfile
 echo "[verify] ensure apps.json exists"
 bun scripts/ensure-apps.mjs
 
+echo "[verify] build dashboard SPA"
+bun run build:dashboard
+
 echo "[verify] typecheck"
 bun run typecheck
 
