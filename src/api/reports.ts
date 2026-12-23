@@ -126,20 +126,24 @@ type DeliverySummary = {
 
 type SummaryInput = Pick<
   DeliveryRow,
-  "status" | "updated_at" | "external_id" | "external_url" | "channel_name"
+  "status" | "attempt_count" | "updated_at" | "external_id" | "external_url" | "channel_name"
 >;
 
 export function summarizeDeliveries(rows: SummaryInput[], stale = staleIso()): DeliverySummary {
   const count = (test: (row: SummaryInput) => boolean) => rows.filter(test).length;
+  const isSending = (row: SummaryInput) =>
+    row.status === "pending" ||
+    row.status === "delivering" ||
+    (row.status === "retry_pending" && row.attempt_count === 0);
   const failed = count(
     (row) =>
       row.status === "failed" ||
-      row.status === "retry_pending" ||
-      ((row.status === "pending" || row.status === "delivering") && row.updated_at <= stale),
+      (row.status === "retry_pending" && row.attempt_count > 0) ||
+      (isSending(row) && row.updated_at <= stale),
   );
   const held = count((row) => row.status === "held");
   const delivered = count((row) => row.status === "delivered");
-  const sending = count((row) => row.status === "pending" || row.status === "delivering");
+  const sending = count(isSending);
   const first =
     rows.find((row) => row.status === "delivered" && row.external_url !== null) ??
     rows.find((row) => row.status === "delivered");

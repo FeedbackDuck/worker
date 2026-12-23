@@ -34,6 +34,7 @@ const FEEDBACK_PATH = "/v2/feedback";
 const GITHUB_WEBHOOK_PATH = "/v2/github/webhook";
 // A new report also retries a few old deliveries.
 const INGEST_RETRY_LIMIT = 2;
+const MAX_SENDS_WITH_RETRIES = 5;
 const SCREENSHOT_PATH = /^\/v2\/s\/([0-9a-f]{32})\.jpg$/;
 const AUDIO_PATH = /^\/v2\/a\/([0-9a-f]{32})\.m4a$/;
 const VIDEO_PATH = /^\/v2\/v\/([0-9a-f]{32})\.mp4$/;
@@ -458,7 +459,10 @@ async function submitReportToD1(
       await dispatchWork;
     }
   }
-  waitUntil?.(runDueRetries(env, fetchImpl, Date.now(), INGEST_RETRY_LIMIT));
+  // Workers Free allows 50 subrequests, so a report with many sends leaves no room.
+  if (deliveryIds.length <= MAX_SENDS_WITH_RETRIES) {
+    waitUntil?.(runDueRetries(env, fetchImpl, Date.now(), INGEST_RETRY_LIMIT));
+  }
 
   return json(201, { ok: true, reportId }, cors);
 }

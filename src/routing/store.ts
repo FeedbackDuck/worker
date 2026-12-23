@@ -88,6 +88,8 @@ export function planRoute(routing: AppRouting, facts: RuleFacts): RoutePlan {
   };
 }
 
+// Two requests for one report can plan the same send at the same time. Only the first
+// insert counts, so the second request has no row to send.
 export function insertDelivery(
   db: D1Database,
   input: {
@@ -102,7 +104,10 @@ export function insertDelivery(
     .prepare(
       `INSERT INTO report_deliveries
         (id, report_id, channel_id, channel_kind, channel_name, status, attempt_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7
+       WHERE NOT EXISTS (
+         SELECT 1 FROM report_deliveries WHERE report_id = ?2 AND channel_id = ?3
+       )`,
     )
     .bind(
       input.id,
@@ -111,7 +116,6 @@ export function insertDelivery(
       input.destination.connection_kind,
       input.destination.channel_name,
       input.status,
-      input.now,
       input.now,
     );
 }
@@ -128,7 +132,10 @@ export function insertEvent(
 ): D1PreparedStatement {
   return db
     .prepare(
-      "INSERT INTO report_events (id, report_id, kind, actor, data_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      `INSERT INTO report_events (id, report_id, kind, actor, data_json, created_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6
+       WHERE ?3 <> 'routed'
+          OR NOT EXISTS (SELECT 1 FROM report_events WHERE report_id = ?2 AND kind = 'routed')`,
     )
     .bind(crypto.randomUUID(), reportId, kind, actor, JSON.stringify(data), now);
 }

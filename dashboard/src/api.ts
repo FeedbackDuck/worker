@@ -327,11 +327,25 @@ export const api = {
     }),
   deleteReport: (id: string) =>
     req<{ ok: true }>(`/api/reports/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  bulkReports: (ids: string[], action: "status" | "delete" | "send", status?: ReportStatus) =>
-    req<{ affected: number; noDestination?: number }>("/api/reports/bulk", {
-      method: "POST",
-      body: JSON.stringify(status ? { ids, action, status } : { ids, action }),
-    }),
+  // The API takes 100 reports in one call.
+  bulkReports: async (
+    ids: string[],
+    action: "status" | "delete" | "send",
+    status?: ReportStatus,
+  ) => {
+    let noDestination = 0;
+    let skipped = 0;
+    for (let start = 0; start < ids.length; start += 100) {
+      const part = ids.slice(start, start + 100);
+      const result = await req<{ noDestination?: number; skipped?: number }>("/api/reports/bulk", {
+        method: "POST",
+        body: JSON.stringify(status ? { ids: part, action, status } : { ids: part, action }),
+      });
+      noDestination += result.noDestination ?? 0;
+      skipped += result.skipped ?? 0;
+    }
+    return { noDestination, skipped };
+  },
   addNote: (reportId: string, body: string) =>
     req<{ note: ReportNote }>(`/api/reports/${encodeURIComponent(reportId)}/notes`, {
       method: "POST",

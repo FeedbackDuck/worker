@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, type ReportItem, type ReportStatus } from "../api";
 import { useConsole } from "../console";
 import { parseQuery, type QueryKey, reportsUrl, setFilter, toApiParams } from "../query";
@@ -32,9 +32,9 @@ const DELIVERY_OPTIONS = {
   failed: "Failed",
   inbox: "Inbox only",
 };
-// A send runs in the background. The list asks again a few times until it ends.
+// Sends run in the background. Each refresh also starts the next ones in the queue.
 const POLL_MS = 1500;
-const POLL_LIMIT = 6;
+const POLL_LIMIT = 20;
 
 export function TriageView() {
   return (
@@ -128,8 +128,11 @@ export function ReportList({ path, initialQuery, appId }: Props) {
     setNotice(null);
   }, [query]);
   useEffect(() => {
+    const { reports: first = [], nextCursor = null } = list.data ?? {};
     setExtra([]);
-    setCursor(list.data?.nextCursor ?? null);
+    setCursor(nextCursor);
+    // A row that left the list must not stay selected.
+    setSelected((now) => new Set(first.map((item) => item.id).filter((id) => now.has(id))));
   }, [list.data]);
 
   const reports = [...(list.data?.reports ?? []), ...extra];
@@ -138,10 +141,15 @@ export function ReportList({ path, initialQuery, appId }: Props) {
     if (!sending || polls >= POLL_LIMIT) return;
     const timer = setTimeout(() => {
       setPolls((now) => now + 1);
-      void list.reload();
+      void Promise.all([list.reload(), refresh()]);
     }, POLL_MS);
     return () => clearTimeout(timer);
-  }, [sending, polls, list.reload]);
+  }, [sending, polls, list.reload, refresh]);
+
+  // The list that the page shows now. A late answer for another list does not count.
+  const listKey = JSON.stringify([query, scope]);
+  const liveKey = useRef(listKey);
+  liveKey.current = listKey;
 
   const { filters } = parseQuery(query);
   const counts = list.data?.counts;
@@ -153,12 +161,14 @@ export function ReportList({ path, initialQuery, appId }: Props) {
   }
   function bulk(action: "status" | "send" | "delete", status?: ReportStatus) {
     return run(async () => {
-      const result = await api.bulkReports([...selected], action, status);
-      setNotice(
-        action === "send" && result.noDestination
-          ? `${countText(result.noDestination, "report")} did not go out, because the app has no active destination.`
-          : null,
-      );
+      const { noDestination, skipped } = await api.bulkReports([...selected], action, status);
+      const notes = [
+        noDestination > 0 &&
+          `${countText(noDestination, "report")} did not go out, because the app has no active destination.`,
+        skipped > 0 &&
+          `${countText(skipped, "report")} did not go out, because of spam or a linked original.`,
+      ].filter(Boolean);
+      setNotice(notes.length > 0 ? notes.join(" ") : null);
       await afterChange();
     });
   }
@@ -341,6 +351,7 @@ export function ReportList({ path, initialQuery, appId }: Props) {
               run(async () => {
                 const params = toApiParams(query, { ...scope, cursor });
                 const page = await api.listReports(params);
+                if (liveKey.current !== listKey) return;
                 setExtra((now) => [...now, ...page.reports]);
                 setCursor(page.nextCursor);
               })

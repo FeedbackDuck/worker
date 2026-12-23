@@ -244,6 +244,8 @@ export async function executeDelivery(
   const finishedIso = new Date(nowMs).toISOString();
 
   if (result.ok) {
+    // The Dashboard shows this as a link, so a tracker cannot put another scheme in it.
+    const externalUrl = result.externalUrl?.startsWith("https://") ? result.externalUrl : undefined;
     await db
       .prepare(
         `UPDATE report_deliveries
@@ -253,13 +255,13 @@ export async function executeDelivery(
       )
       .bind(
         result.externalId ?? null,
-        result.externalUrl ?? null,
+        externalUrl ?? null,
         result.httpStatus ?? null,
         finishedIso,
         deliveryId,
       )
       .run();
-    return { ok: true, status: "delivered", externalUrl: result.externalUrl };
+    return { ok: true, status: "delivered", externalUrl };
   }
 
   if (result.skipped === true) {
@@ -369,13 +371,15 @@ export async function createManualDeliveryAndDispatch(
 // next retry run, because Workers Free allows 50 subrequests for each request.
 export const SEND_NOW_LIMIT = 8;
 
-export type SendSummary = { queued: number; noDestination: number };
+// `skipped` counts spam and linked duplicates.
+export type SendSummary = { queued: number; noDestination: number; skipped: number };
 
 type SendRow = {
   id: string;
   app_id: string;
   type: string;
   status: string;
+  duplicate_of: string | null;
 };
 
 type SendDeliveryRow = {
@@ -399,7 +403,7 @@ export async function sendReports(
   const [reportsRes, deliveriesRes, channelsRes] = await db.batch([
     db
       .prepare(
-        "SELECT id, app_id, type, status FROM reports WHERE id IN (SELECT value FROM json_each(?))",
+        "SELECT id, app_id, type, status, duplicate_of FROM reports WHERE id IN (SELECT value FROM json_each(?))",
       )
       .bind(idsJson),
     db
@@ -430,8 +434,14 @@ export async function sendReports(
   const queued: string[] = [];
   const statements: D1PreparedStatement[] = [];
   let noDestination = 0;
+  let skipped = 0;
 
   for (const report of reports) {
+    // Spam stays here, and the original already covers a linked duplicate.
+    if (report.status === "spam" || report.duplicate_of !== null) {
+      skipped += 1;
+      continue;
+    }
     const own = deliveries.filter((item) => item.report_id === report.id);
     const before = queued.length;
     for (const item of own) {
@@ -470,7 +480,7 @@ export async function sendReports(
   }
 
   if (queued.length === 0) {
-    return { queued: 0, noDestination };
+    return { queued: 0, noDestination, skipped };
   }
   // The status guard keeps a row that another request already sends.
   statements.push(
@@ -492,7 +502,7 @@ export async function sendReports(
   } else {
     await work;
   }
-  return { queued: queued.length, noDestination };
+  return { queued: queued.length, noDestination, skipped };
 }
 
 function canSendAgain(item: SendDeliveryRow): boolean {

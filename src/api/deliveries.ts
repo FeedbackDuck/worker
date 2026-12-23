@@ -13,10 +13,11 @@ import { errorJson, json } from "../http";
 const PAGE_SIZE = 50;
 const RETRY_ALL_LIMIT = 200;
 
-// A send counts as failed when it failed, waits for a retry, or was interrupted.
+// A send counts as failed when it failed, waits for a retry after a failure, or shows
+// no result for 10 minutes. A queued send has no attempt yet, so it is not a failure.
 // Bind one value: staleIso().
 export const FAILED_DELIVERY_SQL =
-  "(d.status IN ('failed', 'retry_pending') OR (d.status IN ('pending', 'delivering') AND d.updated_at <= ?))";
+  "(d.status = 'failed' OR (d.status = 'retry_pending' AND d.attempt_count > 0) OR (d.status IN ('pending', 'delivering', 'retry_pending') AND d.updated_at <= ?))";
 
 // The tracker may hold the issue already, so a bulk retry could create a second one.
 const UNKNOWN_RESULT_SQL = `(d.status = 'delivering' OR (d.status = 'failed' AND d.last_error IS '${ADAPTER_CRASHED}'))`;

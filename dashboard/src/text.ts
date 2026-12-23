@@ -57,7 +57,8 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_channel_ids: "A selected destination does not exist now. Select the destinations again.",
   invalid_conditions: "Complete each condition.",
   no_destination: "This app has no active destination for this report. Add one in Routing.",
-  nothing_to_send: "This report has nothing to send. It is already sent or linked.",
+  nothing_to_send:
+    "This report has nothing to send. It is already sent, linked, or marked as spam.",
   different_product: "Both reports must come from the same product.",
   same_report: "A report cannot repeat itself.",
   rules_changed: "The rules changed in another window. Reload and try again.",
@@ -104,12 +105,15 @@ export function failureText(
   return "The send failed";
 }
 
-export function isFailed(status: string, updatedAt: string): boolean {
+type SendState = Pick<ReportDelivery, "status" | "attemptCount" | "updatedAt">;
+
+// The same rule as FAILED_DELIVERY_SQL in the Worker. A queued send has no attempt yet.
+export function isFailed({ status, attemptCount, updatedAt }: SendState): boolean {
   const stale = Date.now() - Date.parse(updatedAt) > 10 * 60 * 1000;
   return (
     status === "failed" ||
-    status === "retry_pending" ||
-    ((status === "pending" || status === "delivering") && stale)
+    (status === "retry_pending" && attemptCount > 0) ||
+    ((status === "pending" || status === "delivering" || status === "retry_pending") && stale)
   );
 }
 

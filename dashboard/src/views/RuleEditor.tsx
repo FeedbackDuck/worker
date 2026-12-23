@@ -364,7 +364,7 @@ function Preview(props: { scope: Scope; id: string; conditions: RuleCondition[] 
   }, [now]);
   const conditions = JSON.parse(settled) as RuleCondition[];
   const complete = conditions.every((item) => !needsValue(item.op) || item.value !== "");
-  const { data, error } = useLoad(
+  const { data, error, loading } = useLoad(
     () => (complete ? api.previewRule(ruleScope(scope, id), conditions) : Promise.resolve(null)),
     [scope, id, settled],
   );
@@ -376,7 +376,7 @@ function Preview(props: { scope: Scope; id: string; conditions: RuleCondition[] 
           "Complete each condition to see the matches."
         ) : error !== null ? (
           <span class="err">{error}</span>
-        ) : data === null ? (
+        ) : data === null || loading || settled !== now ? (
           "Loading matches."
         ) : data.sampleSize === 0 ? (
           "No past reports to compare."

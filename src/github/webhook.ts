@@ -59,6 +59,12 @@ function readChange(action: unknown, reason: unknown): StatusChange | null {
   return action === "reopened" ? { status: "triaged", from: "'resolved', 'archived'" } : null;
 }
 
+// GitHub sends the time in whole seconds. A missing time counts as now.
+function issueTime(value: unknown): number {
+  const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(time) ? Date.now() : Math.min(time, Date.now());
+}
+
 export async function handleGitHubWebhook(request: Request, env: Env): Promise<Response> {
   const secret = env.GITHUB_WEBHOOK_SECRET?.trim() ?? "";
   if (env.DB === undefined || secret.length === 0) {
@@ -94,24 +100,31 @@ export async function handleGitHubWebhook(request: Request, env: Env): Promise<R
   }
 
   const db = env.DB;
-  const now = new Date().toISOString();
+  const changedMs = issueTime(issue.updated_at);
+  const changedAt = new Date(changedMs).toISOString();
+  // GitHub can send an old event again. A later status change on either side wins.
+  const newerThan = new Date(changedMs + 999).toISOString();
   const updated = await db
     .prepare(
       `UPDATE reports SET status = ?, updated_at = ?
        WHERE status IN (${change.from})
          AND duplicate_of IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM report_events e
+           WHERE e.report_id = reports.id AND e.kind = 'status' AND e.created_at > ?
+         )
          AND id IN (
            SELECT report_id FROM report_deliveries
            WHERE external_url = ? AND channel_kind = 'github' AND status = 'delivered'
          )
        RETURNING id`,
     )
-    .bind(change.status, now, issue.html_url)
+    .bind(change.status, new Date().toISOString(), newerThan, issue.html_url)
     .all<{ id: string }>();
   if (updated.results.length > 0) {
     await db.batch(
       updated.results.map((row) =>
-        insertEvent(db, row.id, "status", "GitHub", { status: change.status }, now),
+        insertEvent(db, row.id, "status", "GitHub", { status: change.status }, changedAt),
       ),
     );
   }

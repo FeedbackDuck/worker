@@ -209,7 +209,7 @@ function Banner({ data, busy, act }: PartProps) {
     );
   }
   const held = deliveries.filter((row) => row.status === "held");
-  const failed = deliveries.filter((row) => isFailed(row.status, row.updatedAt));
+  const failed = deliveries.filter((row) => isFailed(row));
   const send = () => act(() => api.sendReport(report.id));
   if (failed.length > 0) {
     const [first] = failed;
@@ -394,7 +394,7 @@ function Timeline({ data, busy, act }: PartProps) {
   }
   for (const row of data.deliveries) {
     if (row.status === "held") continue;
-    const failed = isFailed(row.status, row.updatedAt);
+    const failed = isFailed(row);
     const attempts = row.attemptCount > 1 ? ` on attempt ${row.attemptCount}` : "";
     let line: ComponentChildren = (
       <>

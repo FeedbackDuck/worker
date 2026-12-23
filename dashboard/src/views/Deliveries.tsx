@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type DeliveryItem } from "../api";
 import { useConsole } from "../console";
 import { navigate, useLocation } from "../router";
@@ -7,7 +7,7 @@ import { ErrorNote, Icon, type IconName, Link, PageHead, useAction, useLoad } fr
 
 function look(row: DeliveryItem): [IconName, string, string] {
   const attempt = `attempt ${row.attemptCount}`;
-  if (isFailed(row.status, row.updatedAt)) return ["x", "bad", `${failureText(row)}, ${attempt}`];
+  if (isFailed(row)) return ["x", "bad", `${failureText(row)}, ${attempt}`];
   if (row.status === "delivered") return ["check", "ok", attempt];
   if (row.status === "skipped") return ["no", "mut", `Not sent. ${failureText(row)}`];
   return ["clock", "mut", "Sending"];
@@ -26,6 +26,9 @@ export function DeliveriesView() {
     setExtra([]);
     setCursor(list.data?.nextCursor ?? null);
   }, [list.data]);
+  // A late answer for the other tab does not count.
+  const liveState = useRef(state);
+  liveState.current = state;
   const rows = [...(list.data?.deliveries ?? []), ...extra];
   const failed = stats?.failedDeliveries ?? 0;
   const update = () => Promise.all([list.reload(), refresh()]);
@@ -143,6 +146,7 @@ export function DeliveriesView() {
             onClick={() =>
               run(async () => {
                 const page = await api.listDeliveries(state, cursor);
+                if (liveState.current !== state) return;
                 setExtra((now) => [...now, ...page.deliveries]);
                 setCursor(page.nextCursor);
               })

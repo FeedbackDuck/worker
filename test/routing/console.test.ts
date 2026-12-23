@@ -272,6 +272,58 @@ describe("deliveries", () => {
     expect((await detail(id)).report.deliverySummary.state).toBe("sent");
   });
 
+  it("creates one issue when two requests plan the same send", async () => {
+    // The SDK repeats a report before the first answer arrives.
+    const reportId = "00000000-0000-4000-9000-000000000001";
+    await Promise.all([report({ reportId }), report({ reportId })]);
+    expect((await detail(reportId)).deliveries).toHaveLength(1);
+    expect(issueCalls()).toHaveLength(1);
+
+    // Two tabs approve one inbox report.
+    await api("/api/apps/my-app-ios", "PATCH", { defaultAction: "inbox" });
+    const id = await report();
+    await Promise.all([
+      api(`/api/reports/${id}/send`, "POST"),
+      api(`/api/reports/${id}/send`, "POST"),
+    ]);
+    expect((await detail(id)).deliveries).toHaveLength(1);
+    expect(issueCalls()).toHaveLength(2);
+  });
+
+  it("shows a queued send as sending, not as failed", async () => {
+    githubDown = true;
+    const id = await report();
+    const set = (attempts: number, updatedAt: string) =>
+      testDb()
+        .prepare(
+          "UPDATE report_deliveries SET status = 'retry_pending', attempt_count = ?, updated_at = ?",
+        )
+        .bind(attempts, updatedAt)
+        .run();
+    const now = new Date().toISOString();
+    const state = async () => ({
+      list: (await detail(id)).report.deliverySummary.state,
+      failed: (await api<{ deliveries: unknown[] }>("/api/deliveries?state=failed")).data.deliveries
+        .length,
+    });
+    await set(0, now);
+    expect(await state()).toEqual({ list: "sending", failed: 0 });
+    await set(1, now);
+    expect(await state()).toEqual({ list: "failed", failed: 1 });
+    await set(0, "2026-12-01T00:00:00.000Z");
+    expect(await state()).toEqual({ list: "failed", failed: 1 });
+  });
+
+  it("does not send spam or linked duplicates", async () => {
+    await api("/api/apps/my-app-ios", "PATCH", { defaultAction: "inbox" });
+    const [original, spam, repeat] = [await report(), await report(), await report()];
+    await api(`/api/reports/${spam}`, "PATCH", { status: "spam" });
+    await api(`/api/reports/${repeat}/link`, "POST", { target: original });
+    const sent = await api("/api/reports/bulk", "POST", { ids: [spam, repeat], action: "send" });
+    expect(sent.data).toMatchObject({ queued: 0, skipped: 2 });
+    expect(issueCalls()).toHaveLength(0);
+  });
+
   it("leaves a send without an answer to the owner", async () => {
     const id = await report();
     const deliveryId = (await detail(id)).deliveries[0]?.id ?? "";
@@ -513,6 +565,24 @@ describe("GitHub webhook", () => {
     expect(current.report.status).toBe("triaged");
     await send(issue("closed", "not_planned"));
     expect((await detail(id)).report.status).toBe("archived");
+  });
+
+  it("ignores an event that is older than the last status change", async () => {
+    const id = await report();
+    const at = (action: string, minutesAgo: number) => {
+      const time = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+      const payload = issue(action, null);
+      return { ...payload, issue: { ...payload.issue, updated_at: `${time.slice(0, 19)}Z` } };
+    };
+    await send(at("closed", 30));
+    await send(at("reopened", 20));
+    expect((await detail(id)).report.status).toBe("triaged");
+    // GitHub sends the first event again.
+    expect(await (await send(at("closed", 30))).json()).toMatchObject({ updated: 0 });
+    // The owner changes the status after the issue event.
+    await api(`/api/reports/${id}`, "PATCH", { status: "in_progress" });
+    expect(await (await send(at("closed", 5))).json()).toMatchObject({ updated: 0 });
+    expect((await detail(id)).report.status).toBe("in_progress");
   });
 
   it("rejects a wrong signature and stays off without a secret", async () => {
