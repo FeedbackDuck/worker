@@ -158,3 +158,30 @@ export async function createIssue(
 
   return { number, htmlUrl, labels };
 }
+
+export async function createIssueComment(
+  token: string,
+  owner: string,
+  repo: string,
+  issueNumber: number,
+  body: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const response = await githubFetch(
+    `/repos/${owner}/${repo}/issues/${issueNumber}/comments`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ body }),
+    },
+    token,
+    "Bearer",
+    fetchImpl,
+  );
+  if (!response.ok) {
+    throw new GitHubApiError(
+      `GitHub comment failed with status ${response.status}`,
+      response.status,
+    );
+  }
+}

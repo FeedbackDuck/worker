@@ -1,9 +1,10 @@
-// Scheduled Cron handler (`*/5 * * * *`): retries up to 5 due deliveries per tick
-// and runs optional D1 retention purge while staying inside Workers Free 10 ms CPU.
+// Background work: retry due deliveries and purge old reports.
+// The Cron Trigger runs it. New reports and Dashboard visits run it too, so an
+// account without a free Cron slot still retries.
 
 import { RETENTION_DAYS_KEY } from "../api/stats-settings";
 import type { Env } from "../env";
-import { executeDelivery, MAX_DELIVERY_ATTEMPTS } from "./dispatch";
+import { executeDelivery, MAX_DELIVERY_ATTEMPTS, STALE_DELIVERY_MS } from "./dispatch";
 
 export const CRON_RETRY_BATCH_SIZE = 5;
 export const CRON_PURGE_BATCH_SIZE = 100;
@@ -14,6 +15,42 @@ export type CronRunSummary = {
   purgedReports: number;
 };
 
+// Pick a small set of due deliveries. A pending row that nobody started also counts.
+export async function runDueRetries(
+  env: Env,
+  fetchImpl: typeof fetch = fetch,
+  nowMs = Date.now(),
+  limit = CRON_RETRY_BATCH_SIZE,
+): Promise<{ retried: number; succeeded: number }> {
+  if (env.DB === undefined) {
+    return { retried: 0, succeeded: 0 };
+  }
+  const db = env.DB;
+  const due = await db
+    .prepare(
+      `SELECT id FROM report_deliveries
+       WHERE (status = 'retry_pending'
+              AND attempt_count < ?
+              AND (next_retry_at IS NULL OR next_retry_at <= ?))
+          OR (status = 'pending' AND updated_at <= ?)
+       ORDER BY next_retry_at ASC, created_at ASC
+       LIMIT ?`,
+    )
+    .bind(
+      MAX_DELIVERY_ATTEMPTS,
+      new Date(nowMs).toISOString(),
+      new Date(nowMs - STALE_DELIVERY_MS).toISOString(),
+      limit,
+    )
+    .all<{ id: string }>();
+
+  const outcomes = await Promise.allSettled(
+    due.results.map((row) => executeDelivery(db, row.id, env, fetchImpl, undefined, nowMs)),
+  );
+  const succeeded = outcomes.filter((item) => item.status === "fulfilled" && item.value.ok).length;
+  return { retried: due.results.length, succeeded };
+}
+
 export async function runScheduledTasks(
   env: Env,
   fetchImpl: typeof fetch = fetch,
@@ -23,34 +60,10 @@ export async function runScheduledTasks(
     return { retried: 0, succeeded: 0, purgedReports: 0 };
   }
   const db = env.DB;
-  const nowIso = new Date(nowMs).toISOString();
 
-  // 1. Pick at most 5 due retries and execute in parallel.
-  const due = await db
-    .prepare(
-      `SELECT id FROM report_deliveries
-       WHERE status = 'retry_pending'
-         AND attempt_count < ?
-         AND (next_retry_at IS NULL OR next_retry_at <= ?)
-       ORDER BY next_retry_at ASC, created_at ASC
-       LIMIT ?`,
-    )
-    .bind(MAX_DELIVERY_ATTEMPTS, nowIso, CRON_RETRY_BATCH_SIZE)
-    .all<{ id: string }>();
+  const { retried, succeeded } = await runDueRetries(env, fetchImpl, nowMs);
 
-  let succeeded = 0;
-  if (due.results.length > 0) {
-    const outcomes = await Promise.allSettled(
-      due.results.map((row) => executeDelivery(db, row.id, env, fetchImpl, undefined, nowMs)),
-    );
-    for (const outcome of outcomes) {
-      if (outcome.status === "fulfilled" && outcome.value.ok) {
-        succeeded += 1;
-      }
-    }
-  }
-
-  // 2. Optional retention auto-purge (when settings.retention_days > 0).
+  // Optional retention auto-purge (when settings.retention_days > 0).
   let purgedReports = 0;
   const retentionRow = await db
     .prepare("SELECT value FROM settings WHERE key = ?")
@@ -73,7 +86,7 @@ export async function runScheduledTasks(
   }
 
   return {
-    retried: due.results.length,
+    retried,
     succeeded,
     purgedReports,
   };

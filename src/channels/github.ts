@@ -2,8 +2,14 @@
 // Supports env-default GitHub App secrets, per-connection encrypted GitHub App PEM,
 // or fine-grained PAT. Preserves live public-repo PII/media stripping and 401 token retry.
 
+import type { Env } from "../env";
 import { evictInstallationToken, getInstallationToken } from "../github/app-auth";
-import { createIssue, GitHubApiError, getRepoVisibility } from "../github/issues";
+import {
+  createIssue,
+  createIssueComment,
+  GitHubApiError,
+  getRepoVisibility,
+} from "../github/issues";
 import { formatReportMarkdown } from "./format";
 import type {
   ChannelAdapter,
@@ -93,12 +99,66 @@ function isRetryableStatus(status: number | undefined): boolean {
   return status === 429 || status >= 500;
 }
 
-async function deliverOnce(
+// Run one GitHub call. A 401 from a cached App token gets one try with a new token.
+async function withToken<T>(
   auth: GitHubAuth,
+  target: RepoTarget,
+  fetchImpl: typeof fetch,
+  waitUntil: DeliveryInput["waitUntil"],
+  call: (token: string) => Promise<T>,
+): Promise<T> {
+  try {
+    return await call(await resolveToken(auth, target, fetchImpl, waitUntil));
+  } catch (error) {
+    if (auth.kind === "app" && error instanceof GitHubApiError && error.status === 401) {
+      await evictInstallationToken({ appId: auth.appId, owner: target.owner, repo: target.repo });
+      return call(await resolveToken(auth, target, fetchImpl, waitUntil));
+    }
+    throw error;
+  }
+}
+
+export type IssueCommentInput = {
+  connection: ResolvedConnection;
+  target: Record<string, unknown>;
+  issueNumber: number;
+  body: string;
+  env: Env;
+  fetchImpl: typeof fetch;
+};
+
+export async function commentOnGitHubIssue(input: IssueCommentInput): Promise<boolean> {
+  const target = parseRepoTarget(input.target);
+  const auth = resolveGitHubAuth(
+    input.connection,
+    input.env.GITHUB_APP_ID,
+    input.env.GITHUB_APP_PRIVATE_KEY,
+  );
+  if (target === null || auth === null) {
+    return false;
+  }
+  try {
+    await withToken(auth, target, input.fetchImpl, undefined, (token) =>
+      createIssueComment(
+        token,
+        target.owner,
+        target.repo,
+        input.issueNumber,
+        input.body,
+        input.fetchImpl,
+      ),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function deliverOnce(
+  token: string,
   target: RepoTarget,
   input: DeliveryInput,
 ): Promise<DeliveryResult> {
-  const token = await resolveToken(auth, target, input.fetchImpl, input.waitUntil);
   const { isPrivate } = await getRepoVisibility(token, target.owner, target.repo, input.fetchImpl);
 
   // Public GitHub repos strip all media and email. Skip cleanly if no text remains.
@@ -139,19 +199,9 @@ export const githubAdapter: ChannelAdapter = {
     }
 
     try {
-      try {
-        return await deliverOnce(auth, target, input);
-      } catch (error) {
-        if (auth.kind === "app" && error instanceof GitHubApiError && error.status === 401) {
-          await evictInstallationToken({
-            appId: auth.appId,
-            owner: target.owner,
-            repo: target.repo,
-          });
-          return await deliverOnce(auth, target, input);
-        }
-        throw error;
-      }
+      return await withToken(auth, target, input.fetchImpl, input.waitUntil, (token) =>
+        deliverOnce(token, target, input),
+      );
     } catch (error) {
       if (error instanceof GitHubApiError) {
         return {

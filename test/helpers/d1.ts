@@ -2,6 +2,7 @@
 
 import { env as workerEnv } from "cloudflare:test";
 import initSql from "../../migrations/0001_init.sql?raw";
+import consoleSql from "../../migrations/0002_console.sql?raw";
 import type { Env } from "../../src/env";
 
 // Splits SQL migration files while keeping BEGIN ... END; trigger bodies intact.
@@ -44,27 +45,47 @@ export function testDb(): D1Database {
   return db;
 }
 
-export async function resetDatabase(db: D1Database = testDb()): Promise<D1Database> {
+// "beforeConsole" adds v5 data between the two migrations.
+export async function resetDatabase(
+  db: D1Database = testDb(),
+  options: { beforeConsole?: (db: D1Database) => Promise<void> } = {},
+): Promise<D1Database> {
   await db.batch([
     db.prepare("PRAGMA foreign_keys = OFF"),
     db.prepare("DROP TRIGGER IF EXISTS reports_fts_ai"),
     db.prepare("DROP TRIGGER IF EXISTS reports_fts_ad"),
     db.prepare("DROP TRIGGER IF EXISTS reports_fts_au"),
     db.prepare("DROP TABLE IF EXISTS reports_fts"),
+    db.prepare("DROP TRIGGER IF EXISTS reports_number_ai"),
+    db.prepare("DROP TABLE IF EXISTS saved_views"),
+    db.prepare("DROP TABLE IF EXISTS report_events"),
+    db.prepare("DROP TABLE IF EXISTS routing_rules"),
+    db.prepare("DROP TABLE IF EXISTS report_counter"),
     db.prepare("DROP TABLE IF EXISTS report_deliveries"),
     db.prepare("DROP TABLE IF EXISTS report_notes"),
     db.prepare("DROP TABLE IF EXISTS reports"),
     db.prepare("DROP TABLE IF EXISTS app_channels"),
     db.prepare("DROP TABLE IF EXISTS connections"),
     db.prepare("DROP TABLE IF EXISTS apps"),
+    db.prepare("DROP TABLE IF EXISTS products"),
     db.prepare("DROP TABLE IF EXISTS settings"),
     db.prepare("PRAGMA foreign_keys = ON"),
   ]);
 
-  for (const stmt of splitSqlStatements(initSql)) {
+  if (options.beforeConsole !== undefined) {
+    await applySql(db, initSql);
+    await options.beforeConsole(db);
+    await applySql(db, consoleSql);
+    return db;
+  }
+  await applySql(db, initSql + consoleSql);
+  return db;
+}
+
+async function applySql(db: D1Database, sql: string): Promise<void> {
+  for (const stmt of splitSqlStatements(sql)) {
     await db.prepare(stmt).run();
   }
-  return db;
 }
 
 export const TEST_MASTER_KEY_B64 = btoa("0123456789abcdef0123456789abcdef");

@@ -27,4 +27,6 @@ export interface Env {
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
   SETUP_TOKEN?: string;
+  // Shared secret of the GitHub webhook that closes and reopens reports.
+  GITHUB_WEBHOOK_SECRET?: string;
 }

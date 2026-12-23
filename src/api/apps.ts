@@ -1,18 +1,59 @@
 // Dashboard CRUD handlers for /api/apps.
 
 import { errorJson, json } from "../http";
-import { isValidAppId, parseJsonSafe, readJsonBody, validateOrigins } from "./shared";
+import { isDefaultAction } from "../routing/rules";
+import {
+  isValidAppId,
+  OPEN_STATUS_SQL,
+  parseJsonSafe,
+  readJsonBody,
+  validateOrigins,
+} from "./shared";
 
 type AppRow = {
   id: string;
   name: string;
   enabled: number;
   origins_json: string;
+  product_id: string | null;
+  default_action: string;
   created_at: string;
   updated_at: string;
   report_count?: number;
   channel_count?: number;
+  new_count?: number;
+  open_count?: number;
+  latest_version?: string | null;
 };
+
+const APP_SELECT = `SELECT
+  a.id, a.name, a.enabled, a.origins_json, a.product_id, a.default_action,
+  a.created_at, a.updated_at,
+  (SELECT COUNT(*) FROM reports r WHERE r.app_id = a.id) AS report_count,
+  (SELECT COUNT(*) FROM reports r WHERE r.app_id = a.id AND r.status = 'new') AS new_count,
+  (SELECT COUNT(*) FROM reports r WHERE r.app_id = a.id AND r.status IN ${OPEN_STATUS_SQL}) AS open_count,
+  (SELECT r.app_version FROM reports r WHERE r.app_id = a.id ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS latest_version,
+  (SELECT COUNT(*) FROM app_channels c WHERE c.app_id = a.id) AS channel_count
+ FROM apps a`;
+
+async function readApp(db: D1Database, appId: string): Promise<AppRow | null> {
+  return db.prepare(`${APP_SELECT} WHERE a.id = ?`).bind(appId).first<AppRow>();
+}
+
+// Undefined when the body does not change the product. Null removes the app from it.
+async function readProductId(
+  db: D1Database,
+  value: unknown,
+): Promise<{ ok: true; id: string | null } | { ok: false }> {
+  if (value === null) {
+    return { ok: true, id: null };
+  }
+  if (typeof value !== "string") {
+    return { ok: false };
+  }
+  const row = await db.prepare("SELECT id FROM products WHERE id = ?").bind(value).first();
+  return row === null ? { ok: false } : { ok: true, id: value };
+}
 
 function serializeApp(row: AppRow) {
   return {
@@ -20,7 +61,12 @@ function serializeApp(row: AppRow) {
     name: row.name,
     enabled: row.enabled === 1,
     origins: parseJsonSafe<string[]>(row.origins_json, []),
+    productId: row.product_id,
+    defaultAction: row.default_action,
     reportCount: row.report_count ?? 0,
+    newCount: row.new_count ?? 0,
+    openCount: row.open_count ?? 0,
+    latestVersion: row.latest_version ?? null,
     channelCount: row.channel_count ?? 0,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -28,16 +74,7 @@ function serializeApp(row: AppRow) {
 }
 
 export async function listApps(db: D1Database): Promise<Response> {
-  const result = await db
-    .prepare(
-      `SELECT
-        a.id, a.name, a.enabled, a.origins_json, a.created_at, a.updated_at,
-        (SELECT COUNT(*) FROM reports r WHERE r.app_id = a.id) AS report_count,
-        (SELECT COUNT(*) FROM app_channels c WHERE c.app_id = a.id) AS channel_count
-       FROM apps a
-       ORDER BY a.created_at DESC, a.id ASC`,
-    )
-    .all<AppRow>();
+  const result = await db.prepare(`${APP_SELECT} ORDER BY a.name ASC, a.id ASC`).all<AppRow>();
 
   return json(200, { ok: true, apps: result.results.map(serializeApp) });
 }
@@ -65,6 +102,11 @@ export async function createApp(request: Request, db: D1Database): Promise<Respo
     return errorJson(400, "invalid_origins");
   }
 
+  const product = await readProductId(db, body.productId ?? null);
+  if (!product.ok) {
+    return errorJson(400, "invalid_product_id");
+  }
+
   const existing = await db.prepare("SELECT id FROM apps WHERE id = ?").bind(id).first();
   if (existing !== null) {
     return errorJson(409, "app_already_exists");
@@ -73,9 +115,9 @@ export async function createApp(request: Request, db: D1Database): Promise<Respo
   const now = new Date().toISOString();
   await db
     .prepare(
-      "INSERT INTO apps (id, name, enabled, origins_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO apps (id, name, enabled, origins_json, product_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(id, name, enabled ? 1 : 0, JSON.stringify(origins), now, now)
+    .bind(id, name, enabled ? 1 : 0, JSON.stringify(origins), product.id, now, now)
     .run();
 
   return json(201, {
@@ -85,10 +127,10 @@ export async function createApp(request: Request, db: D1Database): Promise<Respo
       name,
       enabled: enabled ? 1 : 0,
       origins_json: JSON.stringify(origins),
+      product_id: product.id,
+      default_action: "send",
       created_at: now,
       updated_at: now,
-      report_count: 0,
-      channel_count: 0,
     }),
   });
 }
@@ -98,12 +140,7 @@ export async function updateApp(
   request: Request,
   db: D1Database,
 ): Promise<Response> {
-  const existing = await db
-    .prepare(
-      "SELECT id, name, enabled, origins_json, created_at, updated_at FROM apps WHERE id = ?",
-    )
-    .bind(appId)
-    .first<AppRow>();
+  const existing = await readApp(db, appId);
   if (existing === null) {
     return errorJson(404, "not_found");
   }
@@ -142,40 +179,58 @@ export async function updateApp(
     originsJson = JSON.stringify(origins);
   }
 
+  let productId = existing.product_id;
+  if (body.productId !== undefined) {
+    const product = await readProductId(db, body.productId);
+    if (!product.ok) {
+      return errorJson(400, "invalid_product_id");
+    }
+    productId = product.id;
+  }
+
+  let defaultAction = existing.default_action;
+  if (body.defaultAction !== undefined) {
+    if (!isDefaultAction(body.defaultAction)) {
+      return errorJson(400, "invalid_default_action");
+    }
+    defaultAction = body.defaultAction;
+  }
+
   const now = new Date().toISOString();
   await db
-    .prepare("UPDATE apps SET name = ?, enabled = ?, origins_json = ?, updated_at = ? WHERE id = ?")
-    .bind(name, enabled ? 1 : 0, originsJson, now, appId)
-    .run();
-
-  const counts = await db
     .prepare(
-      `SELECT
-        (SELECT COUNT(*) FROM reports WHERE app_id = ?) AS report_count,
-        (SELECT COUNT(*) FROM app_channels WHERE app_id = ?) AS channel_count`,
+      `UPDATE apps
+       SET name = ?, enabled = ?, origins_json = ?, product_id = ?, default_action = ?, updated_at = ?
+       WHERE id = ?`,
     )
-    .bind(appId, appId)
-    .first<{ report_count: number; channel_count: number }>();
+    .bind(name, enabled ? 1 : 0, originsJson, productId, defaultAction, now, appId)
+    .run();
 
   return json(200, {
     ok: true,
     app: serializeApp({
-      id: appId,
+      ...existing,
       name,
       enabled: enabled ? 1 : 0,
       origins_json: originsJson,
-      created_at: existing.created_at,
+      product_id: productId,
+      default_action: defaultAction,
       updated_at: now,
-      report_count: counts?.report_count ?? 0,
-      channel_count: counts?.channel_count ?? 0,
     }),
   });
 }
 
-export async function deleteApp(appId: string, db: D1Database): Promise<Response> {
-  const result = await db.prepare("DELETE FROM apps WHERE id = ?").bind(appId).run();
-  if ((result.meta.changes ?? 0) === 0) {
+// An app deletes its reports, notes, and deliveries too. The caller must repeat the
+// app ID, so one wrong click never removes the data.
+export async function deleteApp(appId: string, url: URL, db: D1Database): Promise<Response> {
+  const existing = await readApp(db, appId);
+  if (existing === null) {
     return errorJson(404, "not_found");
   }
+  const reportCount = existing.report_count ?? 0;
+  if (reportCount > 0 && url.searchParams.get("confirm") !== appId) {
+    return json(409, { ok: false, error: "confirm_required", reportCount });
+  }
+  await db.prepare("DELETE FROM apps WHERE id = ?").bind(appId).run();
   return json(200, { ok: true, id: appId });
 }
