@@ -7,16 +7,22 @@
 
 SDK `v3.x` clients need zero changes. Your reports, apps, connections, and sends stay. Every app keeps its current behavior until you add a rule.
 
-## 1. Back Up and Apply the Migration
+## 1. Save a Bookmark and Apply the Migration
 
 Apply the migration before the deploy. The v5 Worker keeps working on the new schema, so there is no downtime.
 
 ```bash
-bunx wrangler d1 export feedback-duck --remote --output backup-v5.sql
+bunx wrangler d1 time-travel info feedback-duck
 bun run db:migrate:remote
 ```
 
-The backup holds private report text. Keep it out of git.
+The first command prints a bookmark. Save it. D1 keeps the history for 7 days on the Free plan and 30 days on the Paid plan. If the upgrade fails, this command restores the database and removes every report that arrived after the bookmark:
+
+```bash
+bunx wrangler d1 time-travel restore feedback-duck --bookmark=<bookmark>
+```
+
+Do not use `wrangler d1 export` for this backup. Cloudflare does not support it for a database with a search index (FTS5).
 
 ## 2. Deploy
 

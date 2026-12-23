@@ -78,25 +78,30 @@ export function errorText(error: unknown): string {
   return "The server did not answer. Check your connection and try again.";
 }
 
+const UNKNOWN_RESULT = "The send stopped without an answer. Look in the other tool, then retry";
+
 const FAILURE_TEXT: Record<string, string> = {
   channel_deleted: "The destination does not exist now",
   secret_decrypt_failed: "ENCRYPTION_KEY does not match the saved secret",
   github_auth_not_configured: "GitHub access is not set up",
   invalid_github_repo: "The repository name is not valid",
   public_repo_empty_message: "Empty reports do not go to a public repository",
+  adapter_crashed: UNKNOWN_RESULT,
   linked_duplicate: "The original report covers this problem",
 };
 
 export function failureText(
   delivery: Pick<ReportDelivery, "channelKind" | "lastHttpStatus" | "lastError" | "status">,
 ): string {
+  if (delivery.status === "delivering") return UNKNOWN_RESULT;
+  if (delivery.status === "pending") return "The send did not start";
   const known = FAILURE_TEXT[delivery.lastError ?? ""];
   if (known !== undefined) return known;
   if (delivery.lastHttpStatus !== null && delivery.lastHttpStatus >= 400) {
     return `${KIND_TEXT[delivery.channelKind] ?? "The service"} answered ${delivery.lastHttpStatus}`;
   }
   if (delivery.lastError !== null) return delivery.lastError.replaceAll("_", " ");
-  return "The send was interrupted";
+  return "The send failed";
 }
 
 export function isFailed(status: string, updatedAt: string): boolean {

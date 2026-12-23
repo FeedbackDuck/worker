@@ -1,6 +1,11 @@
 // Dashboard Deliveries API: the log of every send, and one action to retry all failures.
 
-import { dispatchDeliveryIds, SEND_NOW_LIMIT, STALE_DELIVERY_MS } from "../delivery/dispatch";
+import {
+  ADAPTER_CRASHED,
+  dispatchDeliveryIds,
+  SEND_NOW_LIMIT,
+  STALE_DELIVERY_MS,
+} from "../delivery/dispatch";
 import type { Env } from "../env";
 import type { WaitUntil } from "../github/app-auth";
 import { errorJson, json } from "../http";
@@ -12,6 +17,9 @@ const RETRY_ALL_LIMIT = 200;
 // Bind one value: staleIso().
 export const FAILED_DELIVERY_SQL =
   "(d.status IN ('failed', 'retry_pending') OR (d.status IN ('pending', 'delivering') AND d.updated_at <= ?))";
+
+// The tracker may hold the issue already, so a bulk retry could create a second one.
+const UNKNOWN_RESULT_SQL = `(d.status = 'delivering' OR (d.status = 'failed' AND d.last_error IS '${ADAPTER_CRASHED}'))`;
 
 export function staleIso(nowMs = Date.now()): string {
   return new Date(nowMs - STALE_DELIVERY_MS).toISOString();
@@ -112,21 +120,34 @@ export async function retryFailedDeliveries(
   waitUntil?: WaitUntil | undefined,
 ): Promise<Response> {
   const now = new Date().toISOString();
+  const stale = staleIso();
+  const unknown = await db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM report_deliveries d
+       WHERE ${FAILED_DELIVERY_SQL} AND ${UNKNOWN_RESULT_SQL}`,
+    )
+    .bind(stale)
+    .first<{ n: number }>();
   const queued = await db
     .prepare(
       `UPDATE report_deliveries
        SET status = 'retry_pending', attempt_count = 0, next_retry_at = ?, updated_at = ?
        WHERE id IN (
          SELECT d.id FROM report_deliveries d
-         WHERE ${FAILED_DELIVERY_SQL}
+         WHERE ${FAILED_DELIVERY_SQL} AND NOT ${UNKNOWN_RESULT_SQL}
          ORDER BY d.created_at ASC
          LIMIT ?
        )
        RETURNING id`,
     )
-    .bind(now, now, staleIso(), RETRY_ALL_LIMIT)
+    .bind(now, now, stale, RETRY_ALL_LIMIT)
     .all<{ id: string }>();
   const ids = queued.results.map((row) => row.id);
   await dispatchDeliveryIds(db, ids.slice(0, SEND_NOW_LIMIT), env, fetchImpl, waitUntil);
-  return json(200, { ok: true, queued: ids.length, sentNow: Math.min(ids.length, SEND_NOW_LIMIT) });
+  return json(200, {
+    ok: true,
+    queued: ids.length,
+    sentNow: Math.min(ids.length, SEND_NOW_LIMIT),
+    needsCheck: unknown?.n ?? 0,
+  });
 }

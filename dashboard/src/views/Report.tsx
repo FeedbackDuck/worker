@@ -222,7 +222,12 @@ function Banner({ data, busy, act }: PartProps) {
             {first && failureText(first)}. The report is safe in the inbox.
           </div>
         </div>
-        <button type="button" class="btn pri" disabled={busy} onClick={send}>
+        <button
+          type="button"
+          class="btn pri"
+          disabled={busy}
+          onClick={() => act(() => Promise.all(failed.map((row) => api.retryDelivery(row.id))))}
+        >
           Retry
         </button>
       </div>

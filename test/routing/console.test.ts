@@ -272,6 +272,34 @@ describe("deliveries", () => {
     expect((await detail(id)).report.deliverySummary.state).toBe("sent");
   });
 
+  it("leaves a send without an answer to the owner", async () => {
+    const id = await report();
+    const deliveryId = (await detail(id)).deliveries[0]?.id ?? "";
+    const before = issueCalls().length;
+    const old = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    for (const [status, error] of [
+      ["delivering", null],
+      ["failed", "adapter_crashed"],
+    ]) {
+      await testDb()
+        .prepare(
+          "UPDATE report_deliveries SET status = ?, last_error = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(status, error, old, deliveryId)
+        .run();
+      expect((await detail(id)).report.deliverySummary.state).toBe("failed");
+      expect(await runDueRetries(env, github.fetchImpl)).toEqual({ retried: 0, succeeded: 0 });
+      expect((await api("/api/deliveries/retry-failed", "POST")).data).toMatchObject({
+        queued: 0,
+        needsCheck: 1,
+      });
+      expect(issueCalls().length).toBe(before);
+    }
+    expect((await api(`/api/deliveries/${deliveryId}/retry`, "POST")).status).toBe(200);
+    expect((await detail(id)).report.deliverySummary.state).toBe("sent");
+    expect(issueCalls().length).toBe(before + 1);
+  });
+
   it("retries due rows and never creates two issues from two callers", async () => {
     githubDown = true;
     const id = await report();

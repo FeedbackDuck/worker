@@ -28,7 +28,7 @@ This release replaces the Dashboard and adds products, routing rules, approval, 
 ### Fixed
 
 - Two retries at the same time cannot create two issues.
-- A send that stopped in the middle is retried after 10 minutes. It stayed in progress forever before.
+- A send that stopped in the middle shows as failed after 10 minutes, and you can retry it. It stayed in progress forever before. **Retry all** skips it, because the other tool may have the issue already.
 - A missing GitHub App setup shows a clear failure. It returned `500` before.
 - Bulk actions and exports work with more than 100 reports. D1 allows 100 bound values in one query.
 

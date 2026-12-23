@@ -290,7 +290,8 @@ export const api = {
     req<{ deliveries: DeliveryItem[]; nextCursor: string | null }>(
       `/api/deliveries?state=${state}${cursor === null ? "" : `&cursor=${seg(cursor)}`}`,
     ),
-  retryFailed: () => req<{ queued: number }>("/api/deliveries/retry-failed", send("POST")),
+  retryFailed: () =>
+    req<{ queued: number; needsCheck: number }>("/api/deliveries/retry-failed", send("POST")),
 
   listProducts: () => req<{ products: ProductRecord[] }>("/api/products"),
   createProduct: (name: string, appIds: string[]) =>

@@ -25,6 +25,9 @@ export const RETRY_BACKOFF_SECONDS = [60, 300, 1800, 7200, 43200] as const;
 export const MAX_DELIVERY_ATTEMPTS = 5;
 // The error text of a delivery that stopped because its report is a duplicate.
 export const LINKED_DUPLICATE = "linked_duplicate";
+// The adapter stopped without a result. The tracker may hold the issue already, so
+// only the owner sends this again.
+export const ADAPTER_CRASHED = "adapter_crashed";
 // A send that shows no result after this time was interrupted.
 export const STALE_DELIVERY_MS = 10 * 60 * 1000;
 
@@ -236,7 +239,7 @@ export async function executeDelivery(
   // The row is claimed. An adapter that throws must still end the attempt.
   const result: DeliveryResult = await adapter
     .deliver({ report, connection, channel, env, fetchImpl, waitUntil })
-    .catch(() => ({ ok: false, error: "adapter_crashed", retryable: true }));
+    .catch(() => ({ ok: false, error: ADAPTER_CRASHED, retryable: false }));
 
   const finishedIso = new Date(nowMs).toISOString();
 
@@ -495,7 +498,7 @@ export async function sendReports(
 function canSendAgain(item: SendDeliveryRow): boolean {
   return (
     item.status === "held" ||
-    item.status === "failed" ||
+    (item.status === "failed" && item.last_error !== ADAPTER_CRASHED) ||
     item.status === "retry_pending" ||
     (item.status === "skipped" && item.last_error === LINKED_DUPLICATE)
   );

@@ -44,8 +44,14 @@ export function DeliveriesView() {
             disabled={busy}
             onClick={() =>
               run(async () => {
-                const { queued } = await api.retryFailed();
-                setNotice(`${countText(queued, "send")} started again. Refresh to see the result.`);
+                const { queued, needsCheck } = await api.retryFailed();
+                const check =
+                  needsCheck > 0
+                    ? ` ${countText(needsCheck, "send")} stopped without an answer. Look in the other tool, then retry each one.`
+                    : "";
+                setNotice(
+                  `${countText(queued, "send")} started again. Refresh to see the result.${check}`,
+                );
                 await update();
               })
             }
