@@ -59,6 +59,7 @@ const ERROR_TEXT: Record<string, string> = {
   no_destination: "This app has no active destination for this report. Add one in Routing.",
   nothing_to_send:
     "This report has nothing to send. It is already sent, linked, or marked as spam.",
+  delivery_exists: "This report already has a send to this destination.",
   different_product: "Both reports must come from the same product.",
   same_report: "A report cannot repeat itself.",
   rules_changed: "The rules changed in another window. Reload and try again.",

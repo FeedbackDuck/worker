@@ -287,7 +287,18 @@ describe("deliveries", () => {
       api(`/api/reports/${id}/send`, "POST"),
     ]);
     expect((await detail(id)).deliveries).toHaveLength(1);
+    expect((await detail(id)).events.filter((e) => e.kind === "approved")).toHaveLength(1);
     expect(issueCalls()).toHaveLength(2);
+
+    // Two tabs pick the same destination by hand.
+    const manual = await report();
+    const picks = await Promise.all(
+      [1, 2].map(() =>
+        api(`/api/reports/${manual}/deliver`, "POST", { channelId: "ch-my-app-ios" }),
+      ),
+    );
+    expect(picks.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(issueCalls()).toHaveLength(3);
   });
 
   it("shows a queued send as sending, not as failed", async () => {
@@ -319,9 +330,17 @@ describe("deliveries", () => {
     const [original, spam, repeat] = [await report(), await report(), await report()];
     await api(`/api/reports/${spam}`, "PATCH", { status: "spam" });
     await api(`/api/reports/${repeat}/link`, "POST", { target: original });
-    const sent = await api("/api/reports/bulk", "POST", { ids: [spam, repeat], action: "send" });
-    expect(sent.data).toMatchObject({ queued: 0, skipped: 2 });
+    const bulk = (ids: string[]) => api("/api/reports/bulk", "POST", { ids, action: "send" });
+    expect((await bulk([spam, repeat])).data).toMatchObject({ queued: 0, skipped: 2 });
     expect(issueCalls()).toHaveLength(0);
+    // A report that is already sent does not go out again, and the answer says so.
+    expect((await bulk([original])).data).toMatchObject({ queued: 1, unchanged: 0 });
+    expect((await bulk([original, spam])).data).toMatchObject({
+      queued: 0,
+      skipped: 1,
+      unchanged: 1,
+    });
+    expect(issueCalls()).toHaveLength(1);
   });
 
   it("leaves a send without an answer to the owner", async () => {
@@ -347,9 +366,16 @@ describe("deliveries", () => {
       });
       expect(issueCalls().length).toBe(before);
     }
+    // A link and an unlink keep the unknown result.
+    const original = await report();
+    await api(`/api/reports/${id}/link`, "POST", { target: original });
+    await api(`/api/reports/${id}/unlink`, "POST");
+    expect((await api(`/api/reports/${id}/send`, "POST")).status).toBe(409);
+    expect(issueCalls().length).toBe(before + 1);
+
     expect((await api(`/api/deliveries/${deliveryId}/retry`, "POST")).status).toBe(200);
     expect((await detail(id)).report.deliverySummary.state).toBe("sent");
-    expect(issueCalls().length).toBe(before + 1);
+    expect(issueCalls().length).toBe(before + 2);
   });
 
   it("retries due rows and never creates two issues from two callers", async () => {
@@ -583,6 +609,14 @@ describe("GitHub webhook", () => {
     await api(`/api/reports/${id}`, "PATCH", { status: "in_progress" });
     expect(await (await send(at("closed", 5))).json()).toMatchObject({ updated: 0 });
     expect((await detail(id)).report.status).toBe("in_progress");
+
+    // An unlink also opens the report again.
+    const other = await report({ appId: "my-app-ios" });
+    await api(`/api/reports/${id}/link`, "POST", { target: other });
+    await api(`/api/reports/${id}/unlink`, "POST");
+    await testDb().prepare("DELETE FROM report_events WHERE kind = 'status'").run();
+    await send(at("closed", 5));
+    expect((await detail(id)).report.status).toBe("triaged");
   });
 
   it("rejects a wrong signature and stays off without a secret", async () => {

@@ -161,15 +161,19 @@ export function ReportList({ path, initialQuery, appId }: Props) {
   }
   function bulk(action: "status" | "send" | "delete", status?: ReportStatus) {
     return run(async () => {
-      const { noDestination, skipped } = await api.bulkReports([...selected], action, status);
+      // Some reports can change before a failure, so the list always loads again.
+      const { noDestination, skipped, unchanged } = await api
+        .bulkReports([...selected], action, status)
+        .finally(afterChange);
       const notes = [
         noDestination > 0 &&
           `${countText(noDestination, "report")} did not go out, because the app has no active destination.`,
         skipped > 0 &&
           `${countText(skipped, "report")} did not go out, because of spam or a linked original.`,
+        unchanged > 0 &&
+          `${countText(unchanged, "report")} did not go out again. Look for earlier sends in Deliveries.`,
       ].filter(Boolean);
       setNotice(notes.length > 0 ? notes.join(" ") : null);
-      await afterChange();
     });
   }
   function toggle(id: string) {
@@ -375,8 +379,7 @@ export function ReportList({ path, initialQuery, appId }: Props) {
           danger
           onClose={() => setDialog(null)}
           onConfirm={async () => {
-            await api.bulkReports([...selected], "delete");
-            await afterChange();
+            await api.bulkReports([...selected], "delete").finally(afterChange);
           }}
         >
           This also deletes their notes and history. You cannot undo it. Issues in other tools stay.

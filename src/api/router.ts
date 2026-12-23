@@ -175,7 +175,9 @@ export async function handleApiRequest(
     const channelId = typeof body.channelId === "string" ? body.channelId.trim() : "";
     if (channelId.length === 0) return errorJson(400, "invalid_channel_id");
     const outcome = await createManualDeliveryAndDispatch(db, reportId, channelId, env, fetchImpl);
-    if (!outcome.ok) return errorJson(404, outcome.code);
+    if (!outcome.ok) {
+      return errorJson(outcome.code === "delivery_exists" ? 409 : 404, outcome.code);
+    }
     return json(200, { ok: true, delivery: outcome });
   }
 

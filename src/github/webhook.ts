@@ -111,7 +111,7 @@ export async function handleGitHubWebhook(request: Request, env: Env): Promise<R
          AND duplicate_of IS NULL
          AND NOT EXISTS (
            SELECT 1 FROM report_events e
-           WHERE e.report_id = reports.id AND e.kind = 'status' AND e.created_at > ?
+           WHERE e.report_id = reports.id AND e.kind IN ('status', 'unlinked') AND e.created_at > ?
          )
          AND id IN (
            SELECT report_id FROM report_deliveries

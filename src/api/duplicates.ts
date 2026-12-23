@@ -3,7 +3,7 @@
 
 import { commentOnGitHubIssue } from "../channels/github";
 import { decryptSecret } from "../crypto/vault";
-import { LINKED_DUPLICATE } from "../delivery/dispatch";
+import { ADAPTER_CRASHED, LINKED_DUPLICATE } from "../delivery/dispatch";
 import type { Env } from "../env";
 import { errorJson, json } from "../http";
 import { insertEvent } from "../routing/store";
@@ -154,9 +154,10 @@ export async function linkReport(
     db
       .prepare(
         `UPDATE report_deliveries SET status = 'skipped', next_retry_at = NULL, last_error = ?, updated_at = ?
-         WHERE report_id = ? AND status IN ('held', 'pending', 'retry_pending', 'failed')`,
+         WHERE report_id = ? AND status IN ('held', 'pending', 'retry_pending', 'failed')
+           AND last_error IS NOT ?`,
       )
-      .bind(LINKED_DUPLICATE, now, source.id),
+      .bind(LINKED_DUPLICATE, now, source.id, ADAPTER_CRASHED),
     insertEvent(db, source.id, "linked", actor, { originalNumber: original.number }, now),
     insertEvent(db, original.id, "linked", actor, { duplicateNumber: source.number }, now),
   ]);

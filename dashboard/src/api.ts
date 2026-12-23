@@ -245,6 +245,8 @@ async function req<T = unknown>(path: string, init: RequestInit = {}): Promise<T
   return data as T;
 }
 
+type BulkSend = { noDestination: number; skipped: number; unchanged: number };
+
 export const api = {
   async authMe(): Promise<AuthMeResponse> {
     const response = await fetch("/api/auth/me", { credentials: "same-origin" });
@@ -335,16 +337,18 @@ export const api = {
   ) => {
     let noDestination = 0;
     let skipped = 0;
+    let unchanged = 0;
     for (let start = 0; start < ids.length; start += 100) {
       const part = ids.slice(start, start + 100);
-      const result = await req<{ noDestination?: number; skipped?: number }>("/api/reports/bulk", {
+      const result = await req<Partial<BulkSend>>("/api/reports/bulk", {
         method: "POST",
         body: JSON.stringify(status ? { ids: part, action, status } : { ids: part, action }),
       });
       noDestination += result.noDestination ?? 0;
       skipped += result.skipped ?? 0;
+      unchanged += result.unchanged ?? 0;
     }
-    return { noDestination, skipped };
+    return { noDestination, skipped, unchanged };
   },
   addNote: (reportId: string, body: string) =>
     req<{ note: ReportNote }>(`/api/reports/${encodeURIComponent(reportId)}/notes`, {

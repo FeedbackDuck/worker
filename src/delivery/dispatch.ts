@@ -322,13 +322,14 @@ export async function createManualDeliveryAndDispatch(
       externalUrl?: string | undefined;
       error?: string | undefined;
     }
-  | { ok: false; code: "report_not_found" | "channel_not_found" }
+  | { ok: false; code: "report_not_found" | "channel_not_found" | "delivery_exists" }
 > {
   const [reportRow, channelRow] = await db.batch([
     db.prepare("SELECT id FROM reports WHERE id = ?").bind(reportId),
     db
       .prepare(
-        `SELECT ac.id, ac.name, c.kind AS connection_kind
+        `SELECT ac.id AS channel_id, ac.name AS channel_name, ac.filter_types_json,
+                c.kind AS connection_kind
          FROM app_channels ac
          JOIN connections c ON c.id = ac.connection_id
          WHERE ac.id = ?`,
@@ -339,23 +340,23 @@ export async function createManualDeliveryAndDispatch(
   if ((reportRow?.results.length ?? 0) === 0) {
     return { ok: false, code: "report_not_found" };
   }
-  const ch =
-    (channelRow?.results[0] as { id: string; name: string; connection_kind: string } | undefined) ??
-    null;
+  const ch = (channelRow?.results[0] as DestinationRow | undefined) ?? null;
   if (ch === null) {
     return { ok: false, code: "channel_not_found" };
   }
 
   const deliveryId = crypto.randomUUID();
   const now = new Date().toISOString();
-  await db
-    .prepare(
-      `INSERT INTO report_deliveries
-        (id, report_id, channel_id, channel_kind, channel_name, status, attempt_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
-    )
-    .bind(deliveryId, reportId, ch.id, ch.connection_kind, ch.name, now, now)
-    .run();
+  const inserted = await insertDelivery(db, {
+    id: deliveryId,
+    reportId,
+    destination: ch,
+    status: "pending",
+    now,
+  }).run();
+  if ((inserted.meta.changes ?? 0) === 0) {
+    return { ok: false, code: "delivery_exists" };
+  }
 
   const res = await executeDelivery(db, deliveryId, env, fetchImpl, waitUntil);
   return {
@@ -371,8 +372,14 @@ export async function createManualDeliveryAndDispatch(
 // next retry run, because Workers Free allows 50 subrequests for each request.
 export const SEND_NOW_LIMIT = 8;
 
-// `skipped` counts spam and linked duplicates.
-export type SendSummary = { queued: number; noDestination: number; skipped: number };
+// `queued` counts sends. The other fields count reports that did not go out: `skipped`
+// is spam and linked duplicates, `unchanged` is already sent or without a clear result.
+export type SendSummary = {
+  queued: number;
+  noDestination: number;
+  skipped: number;
+  unchanged: number;
+};
 
 type SendRow = {
   id: string;
@@ -463,46 +470,61 @@ export async function sendReports(
         );
       }
     }
-    if (queued.length === before) {
-      noDestination += own.length === 0 ? 1 : 0;
-      continue;
-    }
-    statements.push(insertEvent(db, report.id, "approved", actor, {}, now));
-    if (report.status === "new") {
-      statements.push(
-        db
-          .prepare(
-            "UPDATE reports SET status = 'triaged', updated_at = ? WHERE id = ? AND status = 'new'",
-          )
-          .bind(now, report.id),
-      );
+    if (queued.length === before && own.length === 0) {
+      noDestination += 1;
     }
   }
 
+  const summary = (sends: number, sentReports: number): SendSummary => ({
+    queued: sends,
+    noDestination,
+    skipped,
+    unchanged: reports.length - sentReports - noDestination - skipped,
+  });
   if (queued.length === 0) {
-    return { queued: 0, noDestination, skipped };
+    return summary(0, 0);
   }
-  // The status guard keeps a row that another request already sends.
+  // The guard keeps a row that another request already sends, and a row that lost its
+  // result after the read above.
   statements.push(
     db
       .prepare(
         `UPDATE report_deliveries
          SET status = 'retry_pending', attempt_count = 0, next_retry_at = ?, updated_at = ?
          WHERE id IN (SELECT value FROM json_each(?))
-           AND status IN ('held', 'failed', 'retry_pending', 'skipped')`,
+           AND status IN ('held', 'failed', 'retry_pending', 'skipped')
+           AND last_error IS NOT ?
+         RETURNING id, report_id`,
       )
-      .bind(now, now, JSON.stringify(queued)),
+      .bind(now, now, JSON.stringify(queued), ADAPTER_CRASHED),
   );
-  await db.batch(statements);
+  const claimed = ((await db.batch(statements)).at(-1)?.results ?? []) as {
+    id: string;
+    report_id: string;
+  }[];
+  const sentIds = [...new Set(claimed.map((row) => row.report_id))];
+  if (sentIds.length === 0) {
+    return summary(0, 0);
+  }
+  await db.batch([
+    ...sentIds.map((id) => insertEvent(db, id, "approved", actor, {}, now)),
+    db
+      .prepare(
+        `UPDATE reports SET status = 'triaged', updated_at = ?
+         WHERE status = 'new' AND id IN (SELECT value FROM json_each(?))`,
+      )
+      .bind(now, JSON.stringify(sentIds)),
+  ]);
 
-  const work = dispatchDeliveryIds(db, queued.slice(0, SEND_NOW_LIMIT), env, fetchImpl, waitUntil);
+  const nextIds = claimed.slice(0, SEND_NOW_LIMIT).map((row) => row.id);
+  const work = dispatchDeliveryIds(db, nextIds, env, fetchImpl, waitUntil);
   // One report: the owner waits for the result. Many reports: work in the background.
   if (waitUntil !== undefined && reportIds.length > 1) {
     waitUntil(work);
   } else {
     await work;
   }
-  return { queued: queued.length, noDestination, skipped };
+  return summary(claimed.length, sentIds.length);
 }
 
 function canSendAgain(item: SendDeliveryRow): boolean {

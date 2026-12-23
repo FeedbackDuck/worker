@@ -449,7 +449,17 @@ async function submitReportToD1(
     );
   }
 
-  await db.batch(statements);
+  const [reportInsert] = await db.batch(statements);
+  if (reportInsert?.meta.changes === 0) {
+    // Another request saved this report first and has its own files and sends.
+    for (const kind of MEDIA_KINDS) {
+      const stored = state.stored[kind];
+      if (stored !== undefined && state.uploaded[kind] === true) {
+        await deleteQuietly(env, stored.key);
+      }
+    }
+    return json(201, { ok: true, reportId }, cors);
+  }
 
   if (deliveryIds.length > 0) {
     const dispatchWork = dispatchDeliveryIds(db, deliveryIds, env, fetchImpl, waitUntil);

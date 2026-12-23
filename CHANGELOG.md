@@ -22,6 +22,7 @@ This release replaces the Dashboard and adds products, routing rules, approval, 
 
 - **Due retries need no Cron Trigger.** New reports and Dashboard visits also run them. The Cron Trigger is optional now.
 - `DELETE /api/apps/:id` returns `409 confirm_required` when the app has reports. Repeat the app ID in `?confirm=` to delete it.
+- `POST /api/reports/:id/deliver` returns `409 delivery_exists` when the report already has a send to that channel. Use the retry of that send.
 - `deliverySummary` in the reports API has a `state` field, and the CSV export has a `number` column.
 - The Dashboard uses its own small stylesheet. Tailwind is not a dependency now.
 
