@@ -2,6 +2,37 @@
 
 All notable changes to this project are in this file.
 
+## 6.0.0 — 2026-12-23
+
+This release replaces the Dashboard and adds products, routing rules, approval, linked duplicates, and GitHub close sync. SDK `v3.x` apps need no change. Apply migration `0002_console.sql` **before** you deploy. See [UPGRADING.md](UPGRADING.md).
+
+### Added
+
+- **New Dashboard:** A GitHub-like layout with a sidebar, a report list, and one page for each report. Every page and search has its own address.
+- **Products:** Group the apps of one product. The Dashboard shows the open reports of each product and app.
+- **Search filters and saved views:** Search with `is:`, `status:`, `product:`, `app:`, `type:`, `platform:`, `sent:`, and `has:`. Save a search as a view in the sidebar.
+- **Routing rules:** Send, hold for approval, keep in the inbox, or mark as spam. The first rule that matches decides. Product rules run before app rules. Each rule shows how many of the last 100 reports it matches.
+- **Approval:** A held report waits in Triage. Approve one report, or many at the same time.
+- **Deliveries page:** See every send in one list, and retry all failed sends with one button.
+- **Linked duplicates:** The report page shows similar reports. A link closes the repeat and adds a comment to the GitHub issue of the original. The comment holds the platform, the versions, and the report count only.
+- **GitHub close sync (optional):** With `GITHUB_WEBHOOK_SECRET`, `POST /v2/github/webhook` closes or reopens the report when its GitHub issue changes.
+- **Report numbers and history:** Each report has a short number, and its page shows each status change, send, and link.
+
+### Changed
+
+- **Due retries need no Cron Trigger.** New reports and Dashboard visits also run them. The Cron Trigger is optional now.
+- `DELETE /api/apps/:id` returns `409 confirm_required` when the app has reports. Repeat the app ID in `?confirm=` to delete it.
+- `POST /api/reports/:id/deliver` returns `409 delivery_exists` when the report already has a send to that channel. Use the retry of that send.
+- `deliverySummary` in the reports API has a `state` field, and the CSV export has a `number` column.
+- The Dashboard uses its own small stylesheet. Tailwind is not a dependency now.
+
+### Fixed
+
+- Two requests at the same time cannot create two issues for one report. This covers retries, approvals, and an app that sends a report again.
+- A send that stopped in the middle shows as failed after 10 minutes, and you can retry it. It stayed in progress forever before. **Retry all** skips it, because the other tool may have the issue already.
+- A missing GitHub App setup shows a clear failure. It returned `500` before.
+- Bulk actions and exports work with more than 100 reports. D1 allows 100 bound values in one query.
+
 ## 5.0.0 — 2026-12-14
 
 This release adds Cloudflare D1 storage, a built-in Dashboard SPA on Workers Static Assets, dual-mode authentication, and multi-channel one-way fan-out while staying 100% wire-compatible with SDK `v3.x`.

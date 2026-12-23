@@ -229,15 +229,27 @@ describe("Phase 2: D1 ingest, channel outbox, GitHub adapter, Cron retry, and ma
       env,
     );
     const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-    const pushRes = await handleApiRequest(
-      new Request(`https://feedback.example.com/api/reports/${validReportId}/deliver`, {
-        method: "POST",
-        headers: { cookie, "content-type": "application/json" },
-        body: JSON.stringify({ channelId: "ch-gh-1" }),
-      }),
-      env,
-      { fetchImpl },
-    );
+    const push = (channelId: string) =>
+      handleApiRequest(
+        new Request(`https://feedback.example.com/api/reports/${validReportId}/deliver`, {
+          method: "POST",
+          headers: { cookie, "content-type": "application/json" },
+          body: JSON.stringify({ channelId }),
+        }),
+        env,
+        { fetchImpl },
+      );
+    // The report already has an issue there.
+    expect((await push("ch-gh-1")).status).toBe(409);
+    // A channel that the owner adds after the report arrived.
+    await db
+      .prepare(
+        `INSERT INTO app_channels (id, app_id, connection_id, name, target_json, created_at, updated_at)
+         SELECT 'ch-gh-2', app_id, connection_id, 'Second', target_json, created_at, updated_at
+         FROM app_channels WHERE id = 'ch-gh-1'`,
+      )
+      .run();
+    const pushRes = await push("ch-gh-2");
     expect(pushRes.status).toBe(200);
     expect(await pushRes.json()).toMatchObject({
       ok: true,

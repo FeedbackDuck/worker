@@ -18,6 +18,14 @@ export const REPORT_STATUSES = [
 ] as const;
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
 
+export const OPEN_STATUSES: readonly ReportStatus[] = ["new", "triaged", "in_progress"];
+// SQL list of the open statuses. Constant text, never user input.
+export const OPEN_STATUS_SQL = "('new', 'triaged', 'in_progress')";
+
+export function isOpenStatus(status: string): boolean {
+  return (OPEN_STATUSES as readonly string[]).includes(status);
+}
+
 export const CHANNEL_KINDS = ["github", "linear", "jira", "gitlab", "webhook"] as const;
 export type ChannelKind = (typeof CHANNEL_KINDS)[number];
 

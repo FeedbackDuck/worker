@@ -3,7 +3,8 @@
 import { detectAuthMode } from "../auth/guard";
 import type { Env } from "../env";
 import { errorJson, json } from "../http";
-import { readJsonBody } from "./shared";
+import { FAILED_DELIVERY_SQL, staleIso } from "./deliveries";
+import { OPEN_STATUS_SQL, OPEN_STATUSES, readJsonBody } from "./shared";
 
 export const RETENTION_DAYS_KEY = "retention_days";
 const MAX_RETENTION_DAYS = 3650;
@@ -13,7 +14,7 @@ export async function getStats(db: D1Database): Promise<Response> {
   const since7d = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
   const since30d = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString();
 
-  const [totalsRes, byStatusRes, byTypeRes, byAppRes, failedRes] = await db.batch([
+  const [totalsRes, byStatusRes, byTypeRes, byAppRes, failedRes, heldRes] = await db.batch([
     db
       .prepare(
         `SELECT
@@ -34,8 +35,13 @@ export async function getStats(db: D1Database): Promise<Response> {
          ORDER BY count DESC`,
       )
       .bind(since30d),
+    db
+      .prepare(`SELECT COUNT(*) AS count FROM report_deliveries d WHERE ${FAILED_DELIVERY_SQL}`)
+      .bind(staleIso(now)),
     db.prepare(
-      "SELECT COUNT(*) AS count FROM report_deliveries WHERE status IN ('failed', 'retry_pending')",
+      `SELECT COUNT(DISTINCT d.report_id) AS count
+       FROM report_deliveries d JOIN reports r ON r.id = d.report_id
+       WHERE d.status = 'held' AND r.status IN ${OPEN_STATUS_SQL}`,
     ),
   ]);
 
@@ -60,6 +66,8 @@ export async function getStats(db: D1Database): Promise<Response> {
 
   const failedDeliveries = (failedRes?.results[0] as { count: number } | undefined)?.count ?? 0;
 
+  const heldReports = (heldRes?.results[0] as { count: number } | undefined)?.count ?? 0;
+
   return json(200, {
     ok: true,
     stats: {
@@ -68,7 +76,9 @@ export async function getStats(db: D1Database): Promise<Response> {
       last30d: totals.last_30d ?? 0,
       newCount: byStatus.new ?? 0,
       resolvedCount: byStatus.resolved ?? 0,
+      openCount: OPEN_STATUSES.reduce((sum, status) => sum + (byStatus[status] ?? 0), 0),
       failedDeliveries,
+      heldReports,
       byStatus,
       byType,
       byApp30d: byApp,
@@ -98,6 +108,7 @@ export async function getSettings(env: Env, db: D1Database): Promise<Response> {
       retentionDays,
       vaultConfigured:
         typeof env.ENCRYPTION_KEY === "string" && env.ENCRYPTION_KEY.trim().length > 0,
+      githubWebhookConfigured: (env.GITHUB_WEBHOOK_SECRET?.trim() ?? "").length > 0,
       r2MediaRetentionDays: 90,
     },
   });

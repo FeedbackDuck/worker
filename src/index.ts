@@ -4,11 +4,12 @@ import { type AppLookup, isKnownOrigin, lookupApp } from "./apps";
 import { decodeText, readCappedBody } from "./body";
 import { deriveStoredTitle } from "./channels/format";
 import { type FeedbackV2, MEDIA_KINDS, type MediaKind, parseReport } from "./contract";
-import { runScheduledTasks } from "./delivery/cron";
-import { dispatchDeliveryIds, loadEnabledChannelsForApp } from "./delivery/dispatch";
+import { runDueRetries, runScheduledTasks } from "./delivery/cron";
+import { dispatchDeliveryIds } from "./delivery/dispatch";
 import type { Env } from "./env";
 import { evictInstallationToken, getInstallationToken, type WaitUntil } from "./github/app-auth";
 import { createIssue, GitHubApiError, getRepoVisibility } from "./github/issues";
+import { handleGitHubWebhook } from "./github/webhook";
 import {
   corsHeaders,
   isPreflightOriginAllowed,
@@ -22,12 +23,18 @@ import { mediaHref, mediaKey, specFor } from "./media/limits";
 import { checkMediaObject } from "./media/verify";
 import { isMultipartContentType, parseMultipart, REPORT_MAX_BYTES } from "./multipart";
 import { presignConfig, presignUpload } from "./r2/presign";
+import { insertDelivery, insertEvent, loadAppRouting, planRoute } from "./routing/store";
 import { parseUploadsRequest, UPLOADS_MAX_BYTES } from "./uploads";
 
 const ALLOW = "POST, OPTIONS";
 const IMAGE_ALLOW = "GET, HEAD";
 const UPLOADS_PATH = "/v2/uploads";
 const FEEDBACK_PATH = "/v2/feedback";
+// Under /v2/, because a Cloudflare Access setup lets only /v2/* pass without a login.
+const GITHUB_WEBHOOK_PATH = "/v2/github/webhook";
+// A new report also retries a few old deliveries.
+const INGEST_RETRY_LIMIT = 2;
+const MAX_SENDS_WITH_RETRIES = 5;
 const SCREENSHOT_PATH = /^\/v2\/s\/([0-9a-f]{32})\.jpg$/;
 const AUDIO_PATH = /^\/v2\/a\/([0-9a-f]{32})\.m4a$/;
 const VIDEO_PATH = /^\/v2\/v\/([0-9a-f]{32})\.mp4$/;
@@ -213,8 +220,8 @@ async function fileIssue(
   waitUntil?: WaitUntil | undefined,
 ): Promise<{ isPrivate: boolean; htmlUrl: string }> {
   const token = await getInstallationToken({
-    appId: env.GITHUB_APP_ID,
-    privateKeyPem: env.GITHUB_APP_PRIVATE_KEY,
+    appId: env.GITHUB_APP_ID ?? "",
+    privateKeyPem: env.GITHUB_APP_PRIVATE_KEY ?? "",
     owner: target.owner,
     repo: target.repo,
     fetchImpl,
@@ -270,7 +277,7 @@ async function fileIssueWithRetry(
         // The delete must finish before the retry, so the retry mints a new
         // token instead of reading the rejected shared entry.
         await evictInstallationToken({
-          appId: env.GITHUB_APP_ID,
+          appId: env.GITHUB_APP_ID ?? "",
           owner: target.owner,
           repo: target.repo,
         });
@@ -318,9 +325,15 @@ async function submitReportToD1(
   const { appId, installId, reportId } = report;
 
   const appRow = await db
-    .prepare("SELECT id, enabled, origins_json FROM apps WHERE id = ?")
+    .prepare("SELECT id, enabled, origins_json, product_id, default_action FROM apps WHERE id = ?")
     .bind(appId)
-    .first<{ id: string; enabled: number; origins_json: string }>();
+    .first<{
+      id: string;
+      enabled: number;
+      origins_json: string;
+      product_id: string | null;
+      default_action: string;
+    }>();
   if (appRow === null || appRow.enabled !== 1) {
     return errorJson(403, "app_not_allowed");
   }
@@ -359,7 +372,21 @@ async function submitReportToD1(
 
   const title = deriveStoredTitle(report, state.stored.audio?.seconds, state.stored.video?.seconds);
   const nowIso = new Date().toISOString();
-  const channels = await loadEnabledChannelsForApp(db, appId, report.type);
+  const plan = planRoute(
+    await loadAppRouting(db, appId, appRow.product_id, appRow.default_action),
+    {
+      type: report.type,
+      title,
+      message: report.message,
+      email: report.email ?? null,
+      platform: report.diagnostics.platform,
+      appVersion: report.diagnostics.appVersion,
+      hasScreenshot: state.stored.screenshot !== undefined,
+      hasVoice: state.stored.audio !== undefined,
+      hasVideo: state.stored.video !== undefined,
+      videoSeconds: state.stored.video?.seconds ?? null,
+    },
+  );
   const deliveryIds: string[] = [];
 
   const statements: D1PreparedStatement[] = [
@@ -368,7 +395,7 @@ async function submitReportToD1(
         `INSERT OR IGNORE INTO reports
           (id, app_id, type, title, message, email, status, platform, os_version, app_version, build, locale,
            screenshot_key, audio_key, audio_seconds, video_key, video_seconds, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         reportId,
@@ -377,6 +404,7 @@ async function submitReportToD1(
         title,
         report.message,
         report.email ?? null,
+        plan.action === "spam" ? "spam" : "new",
         report.diagnostics.platform,
         report.diagnostics.osVersion,
         report.diagnostics.appVersion,
@@ -392,29 +420,46 @@ async function submitReportToD1(
       ),
   ];
 
-  for (const ch of channels) {
-    const deliveryId = crypto.randomUUID();
-    deliveryIds.push(deliveryId);
+  if (plan.rule !== null) {
     statements.push(
-      db
-        .prepare(
-          `INSERT INTO report_deliveries
-            (id, report_id, channel_id, channel_kind, channel_name, status, attempt_count, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
-        )
-        .bind(
-          deliveryId,
-          reportId,
-          ch.channel_id,
-          ch.connection_kind,
-          ch.channel_name,
-          nowIso,
-          nowIso,
-        ),
+      insertEvent(
+        db,
+        reportId,
+        "routed",
+        "rule",
+        { ruleId: plan.rule.id, ruleName: plan.rule.name, action: plan.action },
+        nowIso,
+      ),
+    );
+  }
+  for (const destination of plan.destinations) {
+    const id = crypto.randomUUID();
+    const held = plan.action === "hold";
+    if (!held) {
+      deliveryIds.push(id);
+    }
+    statements.push(
+      insertDelivery(db, {
+        id,
+        reportId,
+        destination,
+        status: held ? "held" : "pending",
+        now: nowIso,
+      }),
     );
   }
 
-  await db.batch(statements);
+  const [reportInsert] = await db.batch(statements);
+  if (reportInsert?.meta.changes === 0) {
+    // Another request saved this report first and has its own files and sends.
+    for (const kind of MEDIA_KINDS) {
+      const stored = state.stored[kind];
+      if (stored !== undefined && state.uploaded[kind] === true) {
+        await deleteQuietly(env, stored.key);
+      }
+    }
+    return json(201, { ok: true, reportId }, cors);
+  }
 
   if (deliveryIds.length > 0) {
     const dispatchWork = dispatchDeliveryIds(db, deliveryIds, env, fetchImpl, waitUntil);
@@ -423,6 +468,10 @@ async function submitReportToD1(
     } else {
       await dispatchWork;
     }
+  }
+  // Workers Free allows 50 subrequests, so a report with many sends leaves no room.
+  if (deliveryIds.length <= MAX_SENDS_WITH_RETRIES) {
+    waitUntil?.(runDueRetries(env, fetchImpl, Date.now(), INGEST_RETRY_LIMIT));
   }
 
   return json(201, { ok: true, reportId }, cors);
@@ -707,8 +756,8 @@ export async function handleUploads(
   // Upload links exist for private repositories only.
   try {
     const token = await getInstallationToken({
-      appId: env.GITHUB_APP_ID,
-      privateKeyPem: env.GITHUB_APP_PRIVATE_KEY,
+      appId: env.GITHUB_APP_ID ?? "",
+      privateKeyPem: env.GITHUB_APP_PRIVATE_KEY ?? "",
       owner: target.owner,
       repo: target.repo,
       fetchImpl,
@@ -981,7 +1030,13 @@ export default {
     const waitUntil = ctx === undefined ? undefined : ctx.waitUntil.bind(ctx);
 
     if (pathname.startsWith("/api/")) {
-      return handleApiRequest(request, env);
+      return handleApiRequest(request, env, { waitUntil });
+    }
+
+    if (pathname === GITHUB_WEBHOOK_PATH) {
+      return request.method === "POST"
+        ? handleGitHubWebhook(request, env)
+        : errorJson(405, "method_not_allowed", { allow: "POST" });
     }
 
     const shotMatch = SCREENSHOT_PATH.exec(pathname);

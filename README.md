@@ -4,7 +4,7 @@
 
 A self-hosted Cloudflare Worker that stores in-app feedback in D1, serves a built-in triage Dashboard on Workers Static Assets, stores screenshots/voice/video in R2, and fans out reports to GitHub, Linear, Jira Cloud, GitLab, and HMAC webhooks.
 
-Existing SDK `v3.x` clients work with zero wire changes. Looking for the stateless GitHub-only Worker without D1? Pin tag `v4.0.2`. Upgrading from `v4.x`? See [UPGRADING.md](UPGRADING.md).
+Existing SDK `v3.x` clients work with zero wire changes. Looking for the stateless GitHub-only Worker without D1? Pin tag `v4.0.2`. Do you upgrade from `v4.x` or `v5`? See [UPGRADING.md](UPGRADING.md).
 
 - **Website:** https://feedbackduck.eslamx.com
 - **Mobile SDKs (iOS, Android, Flutter, React Native):** https://github.com/FeedbackDuck/sdk
@@ -26,9 +26,28 @@ The button copies this repository to your GitHub account, creates the D1 databas
 
 1. The app sends `POST /v2/uploads` for write-once presigned R2 PUT URLs and uploads screenshots, voice notes, or screen videos straight to R2.
 2. The app sends `POST /v2/feedback` with the JSON report and media IDs.
-3. The Worker validates the payload, checks `apps` in D1 and rate limits, persists the report and matching channel deliveries in one `db.batch()`, and returns `201`.
-4. `ctx.waitUntil()` dispatches enabled channels in parallel (GitHub, Linear, Jira Cloud v3 ADF, GitLab, HMAC Webhook). Failed retryable deliveries retry on a 5-minute Cron schedule with exponential backoff.
-5. Owners triage reports, search via SQLite FTS5, play media inline, add private notes, retry failed deliveries, and manage apps and channels in the Dashboard served at `/` from Workers Static Assets (zero Worker CPU).
+3. The Worker validates the payload, checks `apps` in D1 and rate limits, and runs your routing rules. It saves the report and its deliveries in one `db.batch()` and returns `201`.
+4. `ctx.waitUntil()` sends the report to its destinations in parallel (GitHub, Linear, Jira Cloud v3 ADF, GitLab, HMAC Webhook). Failed sends try again with exponential backoff. New reports, Dashboard visits, and the optional 5-minute Cron Trigger run the due retries.
+5. Owners work in the Dashboard at `/`, served from Workers Static Assets (zero Worker CPU).
+
+## Dashboard
+
+- **Triage** shows new reports from every app. Approve, link, resolve, or mark them as spam, one at a time or many together.
+- **Products** group the apps of one product, such as the iOS and Android apps.
+- **Search** uses filters: `is:open type:bug app:my-app-ios sent:failed has:video crash`. Save a search as a view.
+- **Routing** decides where a report goes. The first rule that matches decides, and product rules run before app rules. Each rule shows how many past reports it matches before you save it.
+- **Deliveries** lists every send and retries all failed ones.
+
+| Rule action | Result |
+| :--- | :--- |
+| Send to destinations | Creates an issue immediately. |
+| Hold for approval | Waits in Triage until you approve it. |
+| Keep in the inbox | Stores the report and sends nothing. |
+| Mark as spam | Closes the report and sends nothing. |
+
+### GitHub close sync
+
+Set `GITHUB_WEBHOOK_SECRET` and the webhook of your GitHub App to close a report when its issue closes. The steps are in [UPGRADING.md](UPGRADING.md#3-optional-turn-on-github-close-sync).
 
 ## Manual deployment
 
@@ -58,7 +77,7 @@ The command opens your browser to confirm App creation with these permissions:
 
 - **Issues:** Read and write
 - **Metadata:** Read-only
-- **Webhooks:** Disabled
+- **Webhooks:** Disabled. You can turn them on later for [GitHub close sync](#github-close-sync).
 
 When GitHub redirects back, the command converts the key to PKCS#8 and writes it with mode `0600`.
 It prints your App ID and the exact `wrangler secret put` commands without printing the key.
@@ -66,6 +85,8 @@ It prints your App ID and the exact `wrangler secret put` commands without print
 Install the new GitHub App on each target repository or organization.
 
 ### 3. Configure `apps.json`
+
+With D1, you add apps in the Dashboard, and `apps.json` is only a source for `bun run migrate:apps-json`. A deployment without D1 reads its apps from this file.
 
 Copy the example file and add your applications:
 
@@ -221,9 +242,10 @@ The total request body cap is 1050624 bytes. It is the sum of the part caps plus
 
 - The Worker writes no logs.
 - Workers observability and logpush stay off.
-- The Worker stores no report text.
-- R2 stores only private-repo screenshots, voice notes, and screen videos for 90 days.
-- The Worker drops `email`, `screenshot`, `audio`, and `video` for public repositories.
+- D1 in your own Cloudflare account stores each report: the text, the optional email, and the device facts. Set a retention time in the Dashboard settings, or delete reports there.
+- R2 stores screenshots, voice notes, and screen videos for 90 days.
+- An issue in a public repository never gets the email or media.
+- A comment about a linked report holds the platform, the versions, and the report count only.
 - A presigned upload URL grants write access to one key for 15 minutes. The client holds it, not the Worker.
 - The Worker uses `installId` only as a rate-limit key and never writes it to issues.
 
@@ -243,7 +265,9 @@ Run `./scripts/verify.sh` to execute typecheck, Biome checks, Vitest, and a Wran
 
 | Path | Purpose |
 | :--- | :--- |
-| `src/` | Worker code. `aws4fetch` is the only runtime dependency. |
+| `src/` | Worker code. |
+| `dashboard/` | The Dashboard (Preact and Vite). |
+| `migrations/` | The D1 schema. |
 | `scripts/setup-github-app.ts` | GitHub App manifest registration CLI. |
 | `contract/` | JSON Schema 2020-12 for the upload request and the report, plus the v2 API contract docs. |
 | `CHANGELOG.md` | Release history and the v1 to v2 migration table. |

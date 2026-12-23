@@ -1,11 +1,10 @@
 import { resolve } from "node:path";
 import preact from "@preact/preset-vite";
-import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
   root: resolve(import.meta.dirname),
-  plugins: [preact(), tailwindcss()],
+  plugins: [preact()],
   build: {
     outDir: resolve(import.meta.dirname, "../dist/dashboard"),
     emptyOutDir: true,
