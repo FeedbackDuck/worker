@@ -219,8 +219,8 @@ async function fileIssue(
   waitUntil?: WaitUntil | undefined,
 ): Promise<{ isPrivate: boolean; htmlUrl: string }> {
   const token = await getInstallationToken({
-    appId: env.GITHUB_APP_ID,
-    privateKeyPem: env.GITHUB_APP_PRIVATE_KEY,
+    appId: env.GITHUB_APP_ID ?? "",
+    privateKeyPem: env.GITHUB_APP_PRIVATE_KEY ?? "",
     owner: target.owner,
     repo: target.repo,
     fetchImpl,
@@ -276,7 +276,7 @@ async function fileIssueWithRetry(
         // The delete must finish before the retry, so the retry mints a new
         // token instead of reading the rejected shared entry.
         await evictInstallationToken({
-          appId: env.GITHUB_APP_ID,
+          appId: env.GITHUB_APP_ID ?? "",
           owner: target.owner,
           repo: target.repo,
         });
@@ -742,8 +742,8 @@ export async function handleUploads(
   // Upload links exist for private repositories only.
   try {
     const token = await getInstallationToken({
-      appId: env.GITHUB_APP_ID,
-      privateKeyPem: env.GITHUB_APP_PRIVATE_KEY,
+      appId: env.GITHUB_APP_ID ?? "",
+      privateKeyPem: env.GITHUB_APP_PRIVATE_KEY ?? "",
       owner: target.owner,
       repo: target.repo,
       fetchImpl,

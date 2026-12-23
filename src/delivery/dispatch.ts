@@ -4,7 +4,12 @@
 import { isChannelKind, parseJsonSafe, type ReportType } from "../api/shared";
 import { normalizePlatform } from "../channels/format";
 import { getChannelAdapter } from "../channels/registry";
-import type { ResolvedChannel, ResolvedConnection, StoredReportRecord } from "../channels/types";
+import type {
+  DeliveryResult,
+  ResolvedChannel,
+  ResolvedConnection,
+  StoredReportRecord,
+} from "../channels/types";
 import { decryptSecret } from "../crypto/vault";
 import type { Env } from "../env";
 import type { WaitUntil } from "../github/app-auth";
@@ -228,14 +233,10 @@ export async function executeDelivery(
     target: parseJsonSafe<Record<string, unknown>>(row.c_target_json ?? "{}", {}),
   };
 
-  const result = await adapter.deliver({
-    report,
-    connection,
-    channel,
-    env,
-    fetchImpl,
-    waitUntil,
-  });
+  // The row is claimed. An adapter that throws must still end the attempt.
+  const result: DeliveryResult = await adapter
+    .deliver({ report, connection, channel, env, fetchImpl, waitUntil })
+    .catch(() => ({ ok: false, error: "adapter_crashed", retryable: true }));
 
   const finishedIso = new Date(nowMs).toISOString();
 

@@ -14,8 +14,8 @@ export interface Env {
   SHOTS: R2Bucket;
   DB?: D1Database;
   MEDIA_BASE_URL: string;
-  GITHUB_APP_ID: string;
-  GITHUB_APP_PRIVATE_KEY: string;
+  GITHUB_APP_ID?: string;
+  GITHUB_APP_PRIVATE_KEY?: string;
   // R2 S3 endpoint values for presigned PUT URLs.
   R2_ACCOUNT_ID?: string;
   R2_BUCKET_NAME: string;

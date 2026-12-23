@@ -49,8 +49,8 @@ type GitHubAuth =
 
 function resolveGitHubAuth(
   connection: ResolvedConnection,
-  envAppId: string,
-  envPrivateKey: string,
+  envAppId = "",
+  envPrivateKey = "",
 ): GitHubAuth | null {
   if (connection.isEnvDefault) {
     if (envAppId.trim().length === 0 || envPrivateKey.trim().length === 0) {

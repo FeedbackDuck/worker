@@ -294,6 +294,18 @@ describe("deliveries", () => {
     });
   });
 
+  it("shows a clear failure when the GitHub App is not set up", async () => {
+    delete env.GITHUB_APP_ID;
+    delete env.GITHUB_APP_PRIVATE_KEY;
+    const id = await report();
+    expect((await detail(id)).deliveries[0]).toMatchObject({
+      status: "failed",
+      lastError: "github_auth_not_configured",
+    });
+    const test = await api("/api/channels/ch-my-app-ios/test", "POST");
+    expect(test).toMatchObject({ status: 200, data: { ok: false } });
+  });
+
   it("sends many held reports with one bulk action", async () => {
     await api("/api/apps/my-app-ios", "PATCH", { defaultAction: "hold" });
     const ids = [await report(), await report(), await report()];

@@ -1,4 +1,45 @@
-# Upgrading from Worker v4.x to v5.0.0
+# Upgrading
+
+- [v5 to v6](#from-v5-to-v600)
+- [v4 to v5](#from-v4x-to-v500)
+
+# From v5 to v6.0.0
+
+SDK `v3.x` clients need zero changes. Your reports, apps, connections, and sends stay. Every app keeps its current behavior until you add a rule.
+
+## 1. Back Up and Apply the Migration
+
+Apply the migration before the deploy. The v5 Worker keeps working on the new schema, so there is no downtime.
+
+```bash
+bunx wrangler d1 export feedback-duck --remote --output backup-v5.sql
+bun run db:migrate:remote
+```
+
+The backup holds private report text. Keep it out of git.
+
+## 2. Deploy
+
+```bash
+bun run deploy
+```
+
+## 3. Optional: Turn On GitHub Close Sync
+
+1. Make a secret and save it in the Worker. Keep a copy for step 3.
+
+   ```bash
+   openssl rand -hex 32
+   bunx wrangler secret put GITHUB_WEBHOOK_SECRET
+   ```
+
+2. Open the settings of your GitHub App and make the webhook **Active**.
+3. Set the webhook URL to `https://<your-domain>/v2/github/webhook`, and paste the secret.
+4. Open **Permissions & events** and subscribe to **Issues**. The App already has the permission.
+
+If Cloudflare Access protects your domain, keep the bypass for `/v2/*`. The Worker checks the signature of each webhook.
+
+# From v4.x to v5.0.0
 
 SDK `v3.x` clients need zero changes. Your existing `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, and R2 secrets keep working unchanged.
 

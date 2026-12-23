@@ -1,6 +1,6 @@
 {
   "name": "feedback-duck-worker",
-  "version": "5.0.0",
+  "version": "6.0.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -54,6 +54,9 @@
       "CF_ACCESS_AUD": {
         "description": "Optional Cloudflare Access application Audience (AUD) tag."
       },
+      "GITHUB_WEBHOOK_SECRET": {
+        "description": "Optional webhook secret of your GitHub App. With it, a closed GitHub issue closes its report in the Dashboard."
+      },
       "SETUP_TOKEN": {
         "description": "Optional one-time bootstrap token required on POST /api/setup before the first password is saved."
       }
@@ -64,9 +67,7 @@
     "@cloudflare/vitest-plugin": "1.10.3",
     "@cloudflare/workers-types": "5.20261202.1",
     "@preact/preset-vite": "^2.10.6",
-    "@tailwindcss/vite": "^4.3.5",
     "preact": "^11.3.0",
-    "tailwindcss": "^4.3.5",
     "typescript": "7.0.2",
     "vite": "^8.4.3",
     "vitest": "5.1.2",
