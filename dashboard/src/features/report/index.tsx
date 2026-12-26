@@ -78,7 +78,7 @@ export function ReportPage({ number }: { number: string }) {
         await Promise.all([
           query.refetch(),
           refresh(),
-          queryClient.invalidateQueries({ queryKey: ["reports"] }),
+          queryClient.invalidateQueries({ queryKey: ["reports", "list"] }),
           queryClient.invalidateQueries({ queryKey: ["deliveries"] }),
         ]);
       }
@@ -205,12 +205,14 @@ export function ReportPage({ number }: { number: string }) {
         destructive
         onConfirm={async () => {
           await api.deleteReport(report.id);
+          queryClient.removeQueries({ queryKey: ["reports", "detail", number] });
+          queryClient.removeQueries({ queryKey: ["reports", "similar", report.id] });
+          await navigate({ to: "/reports" });
           await Promise.all([
             refresh(),
-            queryClient.invalidateQueries({ queryKey: ["reports"] }),
+            queryClient.invalidateQueries({ queryKey: ["reports", "list"] }),
             queryClient.invalidateQueries({ queryKey: ["deliveries"] }),
           ]);
-          void navigate({ to: "/reports" });
         }}
       />
     </div>

@@ -59,6 +59,34 @@ describe("Triage and reports", () => {
     expect(await screen.findByTestId("inbox-search")).toHaveValue("42");
   });
 
+  it("navigates to reports after deleting a report without refetching the deleted detail", async () => {
+    const fetchMock = mockFetch((url, init) => {
+      if (url.pathname === "/api/reports/rpt-1" && init.method === "DELETE") {
+        return { body: { ok: true } };
+      }
+      if (url.pathname === "/api/reports/rpt-1" && init.method === "GET") {
+        return { body: { ok: true, ...reportDetailFixture() } };
+      }
+      return defaultHandler()(url, init);
+    });
+    const { router } = renderApp("/reports/1");
+    await screen.findByTestId("report-detail");
+    fireEvent.click(screen.getByTestId("detail-delete"));
+    fireEvent.click(await screen.findByTestId("confirm-action"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/reports"));
+    const calls = fetchMock.mock.calls.map(([input, init]) => ({
+      url: String(input),
+      method: init?.method ?? "GET",
+    }));
+    const deleteIndex = calls.findIndex((call) => call.method === "DELETE");
+    expect(deleteIndex).toBeGreaterThanOrEqual(0);
+    expect(
+      calls
+        .slice(deleteIndex + 1)
+        .some((call) => call.method === "GET" && call.url.endsWith("/api/reports/rpt-1")),
+    ).toBe(false);
+  });
+
   it("writes the search query to the route search when the filter tab changes", async () => {
     mockFetch();
     const { router } = renderApp("/reports");
