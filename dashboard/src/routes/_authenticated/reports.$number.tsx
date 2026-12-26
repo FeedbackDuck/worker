@@ -7,5 +7,5 @@ export const Route = createFileRoute("/_authenticated/reports/$number")({
 
 function ReportRoute() {
   const { number } = Route.useParams();
-  return <ReportPage number={number} />;
+  return <ReportPage key={number} number={number} />;
 }

@@ -78,7 +78,7 @@ export function ReportPage({ number }: { number: string }) {
         await Promise.all([
           query.refetch(),
           refresh(),
-          queryClient.invalidateQueries({ queryKey: ["reports", "list"] }),
+          queryClient.invalidateQueries({ queryKey: ["reports"] }),
           queryClient.invalidateQueries({ queryKey: ["deliveries"] }),
         ]);
       }
@@ -123,11 +123,11 @@ export function ReportPage({ number }: { number: string }) {
                   {report.message}
                 </div>
               )}
-              <MediaBlock key={report.id} media={report.media} />
+              <MediaBlock key={`media-${report.id}`} media={report.media} />
             </div>
           </article>
           <Timeline data={data} busy={busy} act={act} />
-          <NoteForm key={report.id} report={report} act={act} busy={busy} />
+          <NoteForm key={`note-form-${report.id}`} report={report} act={act} busy={busy} />
         </div>
         <aside className="space-y-5" aria-label={t("report.reportId")}>
           <div className="space-y-1.5">
@@ -161,7 +161,7 @@ export function ReportPage({ number }: { number: string }) {
             <h2 className="text-xs font-semibold text-muted-foreground">{t("report.type")}</h2>
             <TypeLabel type={report.type} />
           </div>
-          <Destinations key={report.id} data={data} busy={busy} act={act} />
+          <Destinations key={`destinations-${report.id}`} data={data} busy={busy} act={act} />
           <div className="space-y-1">
             <h2 className="text-xs font-semibold text-muted-foreground">{t("report.device")}</h2>
             <div className="text-sm">
@@ -178,7 +178,7 @@ export function ReportPage({ number }: { number: string }) {
               </div>
             )}
           </div>
-          <Similar key={report.id} data={data} busy={busy} act={act} />
+          <Similar key={`similar-${report.id}`} data={data} busy={busy} act={act} />
           <div className="space-y-1">
             <h2 className="text-xs font-semibold text-muted-foreground">{t("report.reportId")}</h2>
             <span className="mono text-muted-foreground" dir="ltr">
@@ -205,7 +205,11 @@ export function ReportPage({ number }: { number: string }) {
         destructive
         onConfirm={async () => {
           await api.deleteReport(report.id);
-          await refresh();
+          await Promise.all([
+            refresh(),
+            queryClient.invalidateQueries({ queryKey: ["reports"] }),
+            queryClient.invalidateQueries({ queryKey: ["deliveries"] }),
+          ]);
           void navigate({ to: "/reports" });
         }}
       />

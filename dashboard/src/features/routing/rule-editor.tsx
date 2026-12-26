@@ -77,7 +77,14 @@ export function RuleEditorPage({
     return <ErrorNote text={t("error.not_found")} />;
   }
   return (
-    <Editor scope={scope} id={id} ruleId={ruleId} initial={rule ?? EMPTY} channels={channels} />
+    <Editor
+      key={`${scope}:${id}:${ruleId ?? "new"}`}
+      scope={scope}
+      id={id}
+      ruleId={ruleId}
+      initial={rule ?? EMPTY}
+      channels={channels}
+    />
   );
 }
 

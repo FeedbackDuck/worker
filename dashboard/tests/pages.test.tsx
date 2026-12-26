@@ -291,6 +291,21 @@ describe("Routing, scope, and create forms", () => {
     expect(routingGets.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("resets rule editor state when the rule changes", async () => {
+    mockFetch();
+    const { router } = renderApp("/apps/demo-ios/routing/rule-1");
+    await screen.findByTestId("rule-editor");
+    expect(screen.getByTestId("rule-name")).toHaveValue("Bugs wait");
+    fireEvent.change(screen.getByTestId("rule-name"), { target: { value: "Edited" } });
+    await act(async () => {
+      await router.navigate({
+        to: "/apps/$id/routing/$ruleId",
+        params: { id: "demo-ios", ruleId: "rule-2" },
+      });
+    });
+    await waitFor(() => expect(screen.getByTestId("rule-name")).toHaveValue("Ideas wait"));
+  });
+
   it("requires the app ID before deleting an app", async () => {
     const fetchMock = mockFetch((url, init) => {
       if (url.pathname === "/api/apps/demo-ios" && init.method === "DELETE") {

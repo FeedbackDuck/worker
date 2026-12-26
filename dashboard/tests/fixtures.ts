@@ -254,9 +254,18 @@ export function defaultHandler(): MockHandler {
               action: "hold",
               channelIds: null,
             },
+            {
+              id: "rule-2",
+              scope: "app",
+              name: "Ideas wait",
+              enabled: true,
+              conditions: [{ field: "type", op: "is", value: "idea" }],
+              action: "hold",
+              channelIds: null,
+            },
           ],
           defaultAction: "hold",
-          preview: { sampleSize: 2, byRule: { "rule-1": 1 }, unmatched: 1 },
+          preview: { sampleSize: 2, byRule: { "rule-1": 1, "rule-2": 1 }, unmatched: 1 },
         },
       };
     }

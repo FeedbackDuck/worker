@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   type ColumnDef,
@@ -110,6 +110,7 @@ export function ReportList({
 }) {
   const { t, locale } = useI18n();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { apps, products, appName, refresh } = useConsole();
   const scope = useMemo<Record<string, string>>(() => {
     const own: Record<string, string> = {};
@@ -185,7 +186,12 @@ export function ReportList({
   const afterChange = async () => {
     setRowSelection({});
     setPolls(0);
-    await Promise.all([listQuery.refetch(), refresh()]);
+    await Promise.all([
+      listQuery.refetch(),
+      refresh(),
+      queryClient.invalidateQueries({ queryKey: ["reports"] }),
+      queryClient.invalidateQueries({ queryKey: ["deliveries"] }),
+    ]);
   };
 
   const setFilterValue = (key: QueryKey, value: string) => {
