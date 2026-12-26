@@ -1,5 +1,6 @@
 // Dashboard JSON API router for /api/*.
 
+import { isSameOriginMutation } from "../auth/csrf";
 import {
   type AuthOptions,
   authenticateRequest,
@@ -75,6 +76,9 @@ export async function handleApiRequest(
   options: ApiOptions = {},
 ): Promise<Response> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  if (!isSameOriginMutation(request)) {
+    return errorJson(403, "cross_origin_forbidden");
+  }
   if (env.DB === undefined) {
     return errorJson(503, "db_not_configured");
   }

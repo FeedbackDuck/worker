@@ -2,6 +2,18 @@
 
 All notable changes to this project are in this file.
 
+## 6.1.0 — 2026-12-26
+
+This release moves the Dashboard to the React and shadcn-admin stack. The Worker API, D1 schema, auth contract, and SDK `v3.x` wire contract do not change.
+
+### Changed
+
+- **Dashboard SPA:** `dashboard/` now uses React 19, TypeScript, TanStack Router file routes with zod search state, TanStack Query, TanStack Table, shadcn/ui, and Tailwind v4. The root Bun workspace installs its packages, and Vite builds it into `dist/dashboard`.
+- **Design:** The Dashboard keeps the approved console tokens in oklch Light and Dark themes. Inter and Manrope are self-hosted, and the private shell sets `noindex, nofollow`.
+- **Languages:** English and Arabic dictionaries drive all UI text. The theme drawer switches the language and the text direction.
+- **Security:** Cookie-authenticated `/api/*` mutations reject cross-origin requests with `403 cross_origin_forbidden`. `dashboard/public/_headers` sets a strict CSP and security headers.
+- **Quality:** Dashboard tests use Vitest, Testing Library, and happy-dom. `./scripts/verify.sh` checks the Dashboard typecheck, build, lint, and tests, and it now runs a secret-leak guard.
+
 ## 6.0.0 — 2026-12-23
 
 This release replaces the Dashboard and adds products, routing rules, approval, linked duplicates, and GitHub close sync. SDK `v3.x` apps need no change. Apply migration `0002_console.sql` **before** you deploy. See [UPGRADING.md](UPGRADING.md).

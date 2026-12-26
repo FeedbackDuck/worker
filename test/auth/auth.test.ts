@@ -232,3 +232,37 @@ describe("Dashboard dual-mode authentication and fallback /setup", () => {
     expect(loginRes.status).toBe(200);
   });
 });
+
+describe("Dashboard API cross-origin guard", () => {
+  it("rejects a cross-origin mutation and allows a same-origin mutation", async () => {
+    await resetDatabase();
+    const env = makeDashboardEnv();
+
+    const cross = await handleApiRequest(
+      new Request("https://feedback.example.com/api/auth/login", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example.com",
+        },
+        body: JSON.stringify({ password: "super-secret-admin-pass" }),
+      }),
+      env,
+    );
+    expect(cross.status).toBe(403);
+    expect(await jsonOf(cross)).toMatchObject({ ok: false, error: "cross_origin_forbidden" });
+
+    const same = await handleApiRequest(
+      new Request("https://feedback.example.com/api/auth/login", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://feedback.example.com",
+        },
+        body: JSON.stringify({ password: "super-secret-admin-pass" }),
+      }),
+      env,
+    );
+    expect(same.status).toBe(200);
+  });
+});
