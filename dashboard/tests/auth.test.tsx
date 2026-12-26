@@ -128,6 +128,38 @@ describe("auth guard", () => {
     ).toBe(false);
   });
 
+  it("signs in and returns to a filtered URL after redirect", async () => {
+    mockFetch((url, init) => {
+      if (url.pathname === "/api/auth/me") return unauthenticated("password_env")();
+      if (url.pathname === "/api/auth/login") {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            authMode: "password_env",
+            principal: { sub: "owner", email: "owner@example.com", mode: "password_env" },
+          },
+        };
+      }
+      return defaultHandler()(url, init);
+    });
+    const { router } = renderApp("/reports?q=is:open");
+    await screen.findByTestId("login-form");
+    fireEvent.change(screen.getByTestId("login-password-input"), {
+      target: { value: "super-secret-admin-pass" },
+    });
+    fireEvent.click(screen.getByTestId("login-submit"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/reports"));
+    expect(router.state.location.search).toMatchObject({ q: "is:open" });
+    expect(await screen.findByTestId("inbox-view")).toBeInTheDocument();
+  });
+
+  it("shows a retry action when /api/auth/me fails with 503", async () => {
+    mockFetch(() => ({ status: 503, body: { ok: false, error: "db_not_configured" } }));
+    renderApp("/sign-in");
+    expect(await screen.findByTestId("auth-retry-btn")).toBeInTheDocument();
+  });
+
   it("signs out from the authenticated shell", async () => {
     const fetchMock = mockFetch((url, init) => {
       if (url.pathname === "/api/auth/logout") return { body: { ok: true } };

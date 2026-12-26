@@ -99,7 +99,7 @@ export function Timeline({ data, busy, act }: PartProps) {
             </b>
           ) : (
             <a href={row.externalUrl} target="_blank" rel="noreferrer" className="mono underline">
-              {row.externalId ?? t("common.loading")}
+              {row.externalId ?? t("common.open")}
             </a>
           )}
         </>

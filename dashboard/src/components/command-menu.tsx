@@ -23,7 +23,9 @@ export function CommandMenu() {
 
   const go = (url: string) => {
     setOpen(false);
-    navigate({ to: url as never });
+    const [pathPart = "/", queryPart = ""] = url.split("?");
+    const search = Object.fromEntries(new URLSearchParams(queryPart));
+    void navigate({ to: pathPart as never, search: search as never });
   };
 
   const primary = [
@@ -55,6 +57,7 @@ export function CommandMenu() {
               <CommandItem
                 key={view.id}
                 value={view.name}
+                data-testid={`command-view-${view.id}`}
                 onSelect={() => go(`/reports?q=${encodeURIComponent(view.query)}`)}
               >
                 <ArrowRight className="size-3 text-muted-foreground" />

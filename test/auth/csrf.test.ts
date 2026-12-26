@@ -36,6 +36,17 @@ describe("isSameOriginMutation", () => {
     ).toBe(false);
   });
 
+  it("rejects a different scheme Origin header", () => {
+    expect(
+      isSameOriginMutation(
+        new Request("https://feedback.example.com/api/settings", {
+          method: "PATCH",
+          headers: { origin: "http://feedback.example.com" },
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it("rejects a malformed Origin header", () => {
     expect(
       isSameOriginMutation(

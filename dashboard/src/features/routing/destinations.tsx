@@ -24,7 +24,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { kindLabel, TYPE_KEYS, typeLabel } from "@/domain/format";
+import { kindLabel, TYPE_KEYS, targetText, typeLabel } from "@/domain/format";
 import { TARGET_FIELDS } from "@/domain/services";
 import type { ChannelRecord, ConnectionRecord, ReportType } from "@/domain/types";
 import { useAction } from "@/hooks/use-action";
@@ -105,9 +105,7 @@ export function Destinations({
                     <TableCell>
                       {kindLabel(t, channel.connectionKind)}
                       <div className="mono text-xs text-muted-foreground" dir="ltr">
-                        {Object.values(channel.target)
-                          .find((value) => typeof value === "string" && value.length > 0)
-                          ?.toString() ?? ""}
+                        {targetText(channel.target)}
                       </div>
                       {result !== undefined && (
                         <div

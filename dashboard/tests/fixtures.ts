@@ -26,6 +26,22 @@ export const app: AppRecord = {
   updatedAt: "2026-12-02T10:00:00.000Z",
 };
 
+export const appAndroid: AppRecord = {
+  id: "demo-android",
+  name: "Demo Android",
+  enabled: true,
+  origins: [],
+  productId: "demo",
+  defaultAction: "send",
+  reportCount: 1,
+  newCount: 0,
+  openCount: 1,
+  latestVersion: "2.0.1",
+  channelCount: 1,
+  createdAt: "2026-12-01T10:00:00.000Z",
+  updatedAt: "2026-12-02T10:00:00.000Z",
+};
+
 export const product: ProductRecord = {
   id: "demo",
   name: "Demo",
@@ -186,7 +202,7 @@ export function defaultHandler(): MockHandler {
         },
       };
     }
-    if (path === "/api/apps") return { body: { ok: true, apps: [app] } };
+    if (path === "/api/apps") return { body: { ok: true, apps: [app, appAndroid] } };
     if (path === "/api/products") return { body: { ok: true, products: [product] } };
     if (path === "/api/views") {
       return {

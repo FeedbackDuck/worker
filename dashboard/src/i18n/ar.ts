@@ -16,6 +16,8 @@ export const ar: Record<MessageKey, string> = {
   "common.refresh": "تحديث",
   "common.loadMore": "تحميل المزيد",
   "common.optional": "(اختياري)",
+  "common.owner": "المالك",
+  "common.open": "فتح",
   "common.signOut": "تسجيل الخروج",
   "common.themeToggle": "بدل بين الوضع الفاتح والداكن",
   "common.openNavigation": "فتح التنقل",

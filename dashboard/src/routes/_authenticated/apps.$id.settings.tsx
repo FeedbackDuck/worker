@@ -11,5 +11,5 @@ function AppSettingsRoute() {
   const { apps } = useConsole();
   const app = apps.find((item) => item.id === id);
   if (app === undefined) return null;
-  return <AppSettingsPage app={app} />;
+  return <AppSettingsPage key={app.id} app={app} />;
 }

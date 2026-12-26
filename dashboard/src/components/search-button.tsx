@@ -21,7 +21,7 @@ export function SearchButton({ className = "" }: { className?: string }) {
     >
       <SearchIcon
         aria-hidden="true"
-        className="top-1/2 -translate-y-1/2 sm:inset-s-1.5"
+        className="pointer-events-none sm:absolute sm:inset-s-1.5 sm:top-1/2 sm:-translate-y-1/2"
         size={16}
       />
       <span className="ms-4 hidden sm:inline">{t("command.open")}</span>

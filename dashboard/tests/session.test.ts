@@ -17,6 +17,11 @@ describe("redirect safety", () => {
     expect(safeRedirect("/\\evil.example.com")).toBe("/");
     expect(safeRedirect(undefined)).toBe("/");
   });
+
+  it("rejects the sign-in page as a post-login target", () => {
+    expect(safeRedirect("/sign-in")).toBe("/");
+    expect(safeRedirect("/sign-in?redirect=/reports")).toBe("/");
+  });
 });
 
 describe("auth mode capabilities", () => {

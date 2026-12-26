@@ -6,7 +6,7 @@
   }
   var theme = readCookie("fd-theme");
   var dark = theme === "dark";
-  if (!theme) {
+  if (!theme || theme === "system") {
     dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   }
   var root = document.documentElement;

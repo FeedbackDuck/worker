@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { authQueryOptions } from "@/application/queries";
@@ -218,12 +218,20 @@ export function SignInPage({ redirect }: { redirect?: string | undefined }) {
   const queryClient = useQueryClient();
   const authQuery = useQuery(authQueryOptions);
   const target = safeRedirect(redirect);
+  const navigateToTarget = useCallback(
+    (href: string, replace: boolean) => {
+      const [pathPart = "/", queryPart = ""] = href.split("?");
+      const search = Object.fromEntries(new URLSearchParams(queryPart));
+      return navigate({ to: pathPart as never, search: search as never, replace });
+    },
+    [navigate],
+  );
 
   useEffect(() => {
     if (authQuery.data?.authenticated === true) {
-      void navigate({ to: target as never, replace: true });
+      void navigateToTarget(target, true);
     }
-  }, [authQuery.data?.authenticated, navigate, target]);
+  }, [authQuery.data?.authenticated, target, navigateToTarget]);
 
   const onAuthenticated = (mode: AuthMode, principal: Principal) => {
     useAuthStore.getState().setPrincipal(principal, mode);
@@ -234,7 +242,7 @@ export function SignInPage({ redirect }: { redirect?: string | undefined }) {
       setupRequired: false,
     });
     void queryClient.invalidateQueries({ queryKey: ["console"] });
-    void navigate({ to: target as never, replace: true });
+    void navigateToTarget(target, true);
   };
 
   const toggleLocale = () => {

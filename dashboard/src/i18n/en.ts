@@ -14,6 +14,8 @@ export const en = {
   "common.refresh": "Refresh",
   "common.loadMore": "Load more",
   "common.optional": "(optional)",
+  "common.owner": "owner",
+  "common.open": "Open",
   "common.signOut": "Sign out",
   "common.themeToggle": "Switch light and dark theme",
   "common.openNavigation": "Open navigation",

@@ -43,6 +43,7 @@ declare module "@tanstack/react-router" {
 }
 
 setUnauthorizedHandler(() => {
+  if (router.state.location.pathname === "/sign-in") return;
   queryClient.clear();
   useAuthStore.getState().reset();
   const href = router.state.location.href;

@@ -183,7 +183,7 @@ export function RoutingPage({ scope, id }: { scope: ScopeKey; id: string }) {
         </div>
       </div>
       {scope === "apps" && (
-        <Destinations appId={id} channels={channels} busy={busy} change={change} />
+        <Destinations key={id} appId={id} channels={channels} busy={busy} change={change} />
       )}
     </div>
   );

@@ -15,6 +15,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { errorText } from "@/domain/errors";
 import { countText, failureText, isFailed, reportTitle, timeAgo } from "@/domain/format";
 import type { DeliveryItem } from "@/domain/types";
 import { useAction } from "@/hooks/use-action";
@@ -186,7 +187,9 @@ export function DeliveriesPage({
           </Button>
         )}
       </PageHead>
-      <ErrorNote text={error ?? (listQuery.error === null ? null : t("common.errorUnknown"))} />
+      <ErrorNote
+        text={error ?? (listQuery.error === null ? null : errorText(listQuery.error, t))}
+      />
       {notice !== null && (
         <p role="status" className="mb-3 text-sm text-muted-foreground">
           {notice}

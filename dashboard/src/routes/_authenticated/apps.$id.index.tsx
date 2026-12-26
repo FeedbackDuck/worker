@@ -1,13 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { z } from "zod";
+import { querySearchSchema } from "@/application/search";
 import { ReportList } from "@/features/reports/report-list";
 
-const searchSchema = z.object({
-  q: z.string().optional().catch(undefined),
-});
-
 export const Route = createFileRoute("/_authenticated/apps/$id/")({
-  validateSearch: (search) => searchSchema.parse(search),
+  validateSearch: (search) => querySearchSchema.parse(search),
   component: AppReportsRoute,
 });
 
@@ -18,6 +14,7 @@ function AppReportsRoute() {
   const query = q ?? "is:open";
   return (
     <ReportList
+      key={id}
       query={query}
       appId={id}
       setQuery={(next) =>

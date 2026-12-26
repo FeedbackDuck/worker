@@ -1,11 +1,7 @@
 import { createFileRoute, Outlet } from "@tanstack/react-router";
-import { z } from "zod";
-
-const searchSchema = z.object({
-  q: z.string().optional().catch(undefined),
-});
+import { querySearchSchema } from "@/application/search";
 
 export const Route = createFileRoute("/_authenticated/reports")({
-  validateSearch: (search) => searchSchema.parse(search),
+  validateSearch: (search) => querySearchSchema.parse(search),
   component: () => <Outlet />,
 });

@@ -29,7 +29,6 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSub,
@@ -49,15 +48,13 @@ type NavCount = { value: number | string; tone?: "bad" };
 function CountBadge({ count }: { count: NavCount | undefined }) {
   if (count === undefined || count.value === "" || count.value === 0) return null;
   return (
-    <SidebarMenuBadge
-      className={
-        count.tone === "bad"
-          ? "bg-transparent text-[var(--fd-bad)]"
-          : "bg-transparent text-muted-foreground"
-      }
+    <span
+      className={`ms-auto shrink-0 text-[11px] tabular-nums ${
+        count.tone === "bad" ? "text-[var(--fd-bad)]" : "text-muted-foreground"
+      }`}
     >
       {count.value}
-    </SidebarMenuBadge>
+    </span>
   );
 }
 
@@ -72,9 +69,9 @@ export function AppSidebar({
   const { variant, collapsible } = useLayout();
   const { apps, products, views, stats } = useConsole();
   const location = useLocation();
-  const href = location.href;
   const pathname = location.pathname;
-  const query = new URLSearchParams(href.split("?")[1] ?? "").get("q") ?? "";
+  const search = location.search as { q?: string };
+  const query = typeof search.q === "string" ? search.q : "";
   const failed = stats?.failedDeliveries ?? 0;
 
   const isScope = (scope: "apps" | "products", id: string) =>
@@ -151,7 +148,10 @@ export function AppSidebar({
             <SidebarMenuItem>
               <SidebarMenuButton
                 asChild
-                isActive={pathname === "/reports" || pathname.startsWith("/reports/")}
+                isActive={
+                  pathname.startsWith("/reports/") ||
+                  (pathname === "/reports" && activeView === undefined)
+                }
                 tooltip={t("nav.reports")}
               >
                 <Link to="/reports" data-testid="nav-reports">
@@ -299,13 +299,13 @@ export function AppSidebar({
                   <span className="flex size-8 items-center justify-center rounded-md bg-primary text-xs font-semibold text-primary-foreground">
                     FD
                   </span>
-                  <span className="truncate text-sm">{email ?? "owner"}</span>
+                  <span className="truncate text-sm">{email ?? t("common.owner")}</span>
                   <ChevronRight className="ms-auto size-4 rtl:rotate-180" />
                 </SidebarMenuButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="start" className="w-56">
                 <DropdownMenuLabel className="truncate text-xs text-muted-foreground">
-                  {email ?? "owner"}
+                  {email ?? t("common.owner")}
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem asChild>

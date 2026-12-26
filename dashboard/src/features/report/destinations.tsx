@@ -64,7 +64,7 @@ export function Destinations({ data, busy, act }: PartProps) {
             });
           }}
         >
-          <Select value={target === "" ? undefined : target} onValueChange={setTarget}>
+          <Select value={target} onValueChange={setTarget}>
             <SelectTrigger
               aria-label={t("report.destinationAria")}
               data-testid="push-channel-select"

@@ -228,21 +228,7 @@ export function ReportList({
     () => [
       {
         id: "select",
-        header: ({ table }) => (
-          <Checkbox
-            aria-label={t("reports.selectAll")}
-            data-testid="select-all-reports"
-            checked={
-              table.getIsAllRowsSelected()
-                ? true
-                : table.getIsSomeRowsSelected()
-                  ? "indeterminate"
-                  : false
-            }
-            disabled={reports.length === 0}
-            onCheckedChange={(checked) => table.toggleAllRowsSelected(checked === true)}
-          />
-        ),
+        header: () => <span className="sr-only">{t("reports.selectAll")}</span>,
         cell: ({ row }) => (
           <Checkbox
             aria-label={t("reports.selectRow", { number: row.original.number })}
@@ -310,7 +296,7 @@ export function ReportList({
         ),
       },
     ],
-    [appName, locale, reports.length, t],
+    [appName, locale, t],
   );
 
   const table = useReactTable({
@@ -422,6 +408,19 @@ export function ReportList({
           className="flex flex-wrap items-center gap-2 border-b border-line-2 bg-inset px-3 py-2"
           data-testid={selectedIds.length > 0 ? "bulk-bar" : undefined}
         >
+          <Checkbox
+            aria-label={t("reports.selectAll")}
+            data-testid="select-all-reports"
+            checked={
+              table.getIsAllRowsSelected()
+                ? true
+                : table.getIsSomeRowsSelected()
+                  ? "indeterminate"
+                  : false
+            }
+            disabled={reports.length === 0}
+            onCheckedChange={(checked) => table.toggleAllRowsSelected(checked === true)}
+          />
           {selectedIds.length > 0 ? (
             <>
               <span className="num text-sm font-semibold">

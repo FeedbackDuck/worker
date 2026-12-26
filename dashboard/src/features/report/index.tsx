@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useConsole } from "@/application/console";
@@ -43,6 +43,7 @@ export type PartProps = { data: ReportDetail; busy: boolean; act: ActFn };
 export function ReportPage({ number }: { number: string }) {
   const { t, locale } = useI18n();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { appName, refresh } = useConsole();
   const query = useQuery(reportQueryOptions(number));
   const { busy, error: actionError, run } = useAction();
@@ -74,7 +75,12 @@ export function ReportPage({ number }: { number: string }) {
         await action();
       } finally {
         setPolls(0);
-        await Promise.all([query.refetch(), refresh()]);
+        await Promise.all([
+          query.refetch(),
+          refresh(),
+          queryClient.invalidateQueries({ queryKey: ["reports", "list"] }),
+          queryClient.invalidateQueries({ queryKey: ["deliveries"] }),
+        ]);
       }
     });
 
@@ -117,11 +123,11 @@ export function ReportPage({ number }: { number: string }) {
                   {report.message}
                 </div>
               )}
-              <MediaBlock media={report.media} />
+              <MediaBlock key={report.id} media={report.media} />
             </div>
           </article>
           <Timeline data={data} busy={busy} act={act} />
-          <NoteForm report={report} act={act} busy={busy} />
+          <NoteForm key={report.id} report={report} act={act} busy={busy} />
         </div>
         <aside className="space-y-5" aria-label={t("report.reportId")}>
           <div className="space-y-1.5">
@@ -155,7 +161,7 @@ export function ReportPage({ number }: { number: string }) {
             <h2 className="text-xs font-semibold text-muted-foreground">{t("report.type")}</h2>
             <TypeLabel type={report.type} />
           </div>
-          <Destinations data={data} busy={busy} act={act} />
+          <Destinations key={report.id} data={data} busy={busy} act={act} />
           <div className="space-y-1">
             <h2 className="text-xs font-semibold text-muted-foreground">{t("report.device")}</h2>
             <div className="text-sm">
@@ -172,7 +178,7 @@ export function ReportPage({ number }: { number: string }) {
               </div>
             )}
           </div>
-          <Similar data={data} busy={busy} act={act} />
+          <Similar key={report.id} data={data} busy={busy} act={act} />
           <div className="space-y-1">
             <h2 className="text-xs font-semibold text-muted-foreground">{t("report.reportId")}</h2>
             <span className="mono text-muted-foreground" dir="ltr">

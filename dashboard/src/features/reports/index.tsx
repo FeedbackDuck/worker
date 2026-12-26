@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useConsole } from "@/application/console";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -27,16 +27,16 @@ export function TriagePage({
 export function AllReportsPage({
   query,
   setQuery,
+  rawQuery,
 }: {
   query: string;
   setQuery: (next: string) => void;
+  rawQuery: string;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const { views, refresh } = useConsole();
-  const location = useLocation();
-  const searchQuery = new URLSearchParams(location.searchStr).get("q") ?? "";
-  const view = views.find((item) => item.query === searchQuery);
+  const view = views.find((item) => item.query === rawQuery);
   const [removing, setRemoving] = useState(false);
   const title: string = view?.name ?? t("reports.titleDefault");
   const subtitle: string =

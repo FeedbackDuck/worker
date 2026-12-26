@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { renderApp } from "./app";
 import { app, connection, defaultHandler, mockFetch, product, report } from "./fixtures";
@@ -30,6 +30,33 @@ describe("Triage and reports", () => {
       ).toBe(true);
     });
     expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("selects all rows from the toolbar checkbox", async () => {
+    mockFetch();
+    renderApp("/");
+    await screen.findByTestId("report-row-1");
+    fireEvent.click(screen.getByTestId("select-all-reports"));
+    expect(await screen.findByTestId("bulk-bar")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("bulk-clear"));
+    await waitFor(() => expect(screen.queryByTestId("bulk-bar")).toBeNull());
+  });
+
+  it("opens a saved view from the command menu", async () => {
+    mockFetch();
+    const { router } = renderApp("/");
+    await screen.findByTestId("inbox-view");
+    fireEvent.click(screen.getByTestId("command-menu-trigger"));
+    fireEvent.click(await screen.findByTestId("command-view-view-1"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/reports"));
+    expect(router.state.location.search).toMatchObject({ q: "is:open sent:held" });
+    expect(await screen.findByRole("heading", { name: "Needs approval" })).toBeInTheDocument();
+  });
+
+  it("coerces a numeric q search param to text", async () => {
+    mockFetch();
+    renderApp("/reports?q=42");
+    expect(await screen.findByTestId("inbox-search")).toHaveValue("42");
   });
 
   it("writes the search query to the route search when the filter tab changes", async () => {
@@ -230,6 +257,38 @@ describe("Routing, scope, and create forms", () => {
         ),
       ).toBe(true);
     });
+  });
+
+  it("resets app settings state when the app changes", async () => {
+    mockFetch();
+    const { router } = renderApp("/apps/demo-ios/settings");
+    await screen.findByTestId("app-settings");
+    const input = screen.getByTestId("app-name-input");
+    expect(input).toHaveValue("Demo iOS");
+    fireEvent.change(input, { target: { value: "Changed name" } });
+    await act(async () => {
+      await router.navigate({ to: "/apps/$id/settings", params: { id: "demo-android" } });
+    });
+    await waitFor(() => expect(screen.getByTestId("app-name-input")).toHaveValue("Demo Android"));
+  });
+
+  it("invalidates the routing cache after a rule save", async () => {
+    const fetchMock = mockFetch((url, init) => {
+      if (url.pathname === "/api/rules/rule-1" && init.method === "PATCH") {
+        return { body: { ok: true } };
+      }
+      return defaultHandler()(url, init);
+    });
+    const { router } = renderApp("/apps/demo-ios/routing/rule-1");
+    await screen.findByTestId("rule-editor");
+    fireEvent.change(screen.getByTestId("rule-name"), { target: { value: "Bugs wait again" } });
+    fireEvent.click(screen.getByTestId("save-rule"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/apps/demo-ios/routing"));
+    const routingGets = fetchMock.mock.calls.filter(
+      ([input, init]) =>
+        String(input).includes("/api/routing") && (init?.method ?? "GET") === "GET",
+    );
+    expect(routingGets.length).toBeGreaterThanOrEqual(2);
   });
 
   it("requires the app ID before deleting an app", async () => {

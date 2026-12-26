@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Plus, Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -96,6 +96,7 @@ function Editor({
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { appName, products, refresh } = useConsole();
   const [name, setName] = useState(initial.name);
   const [drafts, setDrafts] = useState<Draft[]>(() => initial.conditions.map(withKey));
@@ -139,7 +140,10 @@ function Editor({
               ? api.createRule(ruleScope(scope, id), rule)
               : api.updateRule(ruleId, rule),
           );
-          if (saved) void navigate({ to: back as never });
+          if (saved) {
+            await queryClient.invalidateQueries({ queryKey: ["routing"] });
+            void navigate({ to: back as never });
+          }
         }}
       >
         <div className="space-y-1.5">
@@ -301,7 +305,10 @@ function Editor({
           destructive
           onConfirm={async () => {
             await api.deleteRule(ruleId);
-            await refresh();
+            await Promise.all([
+              refresh(),
+              queryClient.invalidateQueries({ queryKey: ["routing"] }),
+            ]);
             void navigate({ to: back as never });
           }}
         />

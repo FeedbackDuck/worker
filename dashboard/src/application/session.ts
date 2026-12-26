@@ -5,6 +5,8 @@ export function safeRedirect(value: string | undefined): string {
   if (value === undefined || value.length === 0) return "/";
   if (!value.startsWith("/")) return "/";
   if (value.startsWith("//") || value.startsWith("/\\")) return "/";
+  const path = value.split("?")[0] ?? "";
+  if (path === "/sign-in" || path.startsWith("/sign-in/")) return "/";
   return value;
 }
 

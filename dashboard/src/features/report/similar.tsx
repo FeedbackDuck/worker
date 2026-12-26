@@ -80,7 +80,9 @@ export function Similar({ data, busy, act }: PartProps) {
             onSubmit={(event) => {
               event.preventDefault();
               if (number === "") return;
-              void act(() => api.linkReport(report.id, Number(number))).then(() => setNumber(""));
+              void act(() => api.linkReport(report.id, Number(number))).then((ok) => {
+                if (ok) setNumber("");
+              });
             }}
           >
             <Input

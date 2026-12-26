@@ -1,13 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { z } from "zod";
+import { querySearchSchema } from "@/application/search";
 import { TriagePage } from "@/features/reports";
 
-const searchSchema = z.object({
-  q: z.string().optional().catch(undefined),
-});
-
 export const Route = createFileRoute("/_authenticated/")({
-  validateSearch: (search) => searchSchema.parse(search),
+  validateSearch: (search) => querySearchSchema.parse(search),
   component: TriageRoute,
 });
 

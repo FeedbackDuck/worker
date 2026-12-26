@@ -18,6 +18,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { errorText } from "@/domain/errors";
 import { countText, targetText } from "@/domain/format";
 import type { AppRecord, ProductRecord } from "@/domain/types";
 import type { ScopeKey } from "@/features/routing";
@@ -130,7 +131,7 @@ export function ProductAppsPage({ product }: { product: ProductRecord }) {
           </Link>
         </Button>
       </PageHead>
-      <ErrorNote text={channelsQuery.error === null ? null : t("common.errorUnknown")} />
+      <ErrorNote text={channelsQuery.error === null ? null : errorText(channelsQuery.error, t)} />
       <div className="overflow-hidden rounded-md border border-line">
         {own.length === 0 ? (
           <div className="px-4 py-10 text-center text-sm text-muted-foreground">

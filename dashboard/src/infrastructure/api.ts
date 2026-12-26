@@ -68,7 +68,20 @@ type BulkSend = { noDestination: number; skipped: number; unchanged: number };
 export const api = {
   async authMe(): Promise<AuthMeResponse> {
     const response = await fetch("/api/auth/me", { credentials: "include" });
-    return (await response.json()) as AuthMeResponse;
+    const data = (await response.json().catch(() => ({ error: "invalid_response" }))) as Record<
+      string,
+      unknown
+    >;
+    if (!response.ok && response.status !== 401) {
+      throw new ApiError(
+        response.status,
+        typeof data.error === "string" ? data.error : `http_${response.status}`,
+      );
+    }
+    if (typeof data.authMode !== "string") {
+      throw new ApiError(500, "invalid_response");
+    }
+    return data as unknown as AuthMeResponse;
   },
   setupStatus: () => req<{ setupRequired: boolean; tokenRequired: boolean }>("/api/setup/status"),
   completeSetup: (password: string, setupToken?: string) =>

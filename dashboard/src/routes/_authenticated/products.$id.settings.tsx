@@ -11,5 +11,5 @@ function ProductSettingsRoute() {
   const { products } = useConsole();
   const product = products.find((item) => item.id === id);
   if (product === undefined) return null;
-  return <ProductSettingsPage product={product} />;
+  return <ProductSettingsPage key={product.id} product={product} />;
 }
