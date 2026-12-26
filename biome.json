@@ -9,7 +9,8 @@
       "!.factory",
       "!.claude",
       "!**/*.md",
-      "!**/*.svg"
+      "!**/*.svg",
+      "!dashboard"
     ]
   },
   "formatter": {

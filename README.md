@@ -13,7 +13,7 @@ Existing SDK `v3.x` clients work with zero wire changes. Looking for the statele
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/FeedbackDuck/worker)
 
-The button copies this repository to your GitHub account, creates the D1 database, R2 bucket, and rate limits, builds the Preact Dashboard SPA, and deploys the Worker. `workers_dev` is off on purpose. Finish these steps in your copy:
+The button copies this repository to your GitHub account, creates the D1 database, R2 bucket, and rate limits, builds the React and shadcn-admin Dashboard SPA, and deploys the Worker. `workers_dev` is off on purpose. Finish these steps in your copy:
 
 1. Apply the D1 schema: `bun run db:migrate:remote`.
 2. Set `ENCRYPTION_KEY` (`openssl rand -base64 32 | bunx wrangler secret put ENCRYPTION_KEY`) to encrypt integration tokens in D1.
@@ -37,6 +37,8 @@ The button copies this repository to your GitHub account, creates the D1 databas
 - **Search** uses filters: `is:open type:bug app:my-app-ios sent:failed has:video crash`. Save a search as a view.
 - **Routing** decides where a report goes. The first rule that matches decides, and product rules run before app rules. Each rule shows how many past reports it matches before you save it.
 - **Deliveries** lists every send and retries all failed ones.
+
+The Dashboard SPA in `dashboard/` uses React 19, TypeScript, TanStack Router file routes with zod search state, TanStack Query, TanStack Table, shadcn/ui, and Tailwind v4. It builds into `dist/dashboard` through the root Bun workspace. English and Arabic dictionaries in `dashboard/src/i18n/` drive the UI text and RTL layout. Self-hosted Inter and Manrope fonts and a strict CSP in `dashboard/public/_headers` complete the private shell.
 
 | Rule action | Result |
 | :--- | :--- |
@@ -259,18 +261,25 @@ bun run dev
 ./scripts/smoke.sh --local
 ```
 
-Run `./scripts/verify.sh` to execute typecheck, Biome checks, Vitest, and a Wrangler dry run.
+The Dashboard runs through Vite with an API proxy to Wrangler:
+
+```bash
+bun run dev            # Wrangler API on http://127.0.0.1:8787
+bun run dev:dashboard  # Dashboard on http://localhost:5173
+```
+
+Run `./scripts/verify.sh` to execute install, Dashboard typecheck and build, TypeScript checks, Biome checks, Worker and Dashboard tests, the secret-leak guard, and a Wrangler dry run.
 
 ## Layout
 
 | Path | Purpose |
 | :--- | :--- |
 | `src/` | Worker code. |
-| `dashboard/` | The Dashboard (Preact and Vite). |
+| `dashboard/` | The Dashboard SPA (React 19, TanStack Router, shadcn/ui, Tailwind v4, Vite). |
 | `migrations/` | The D1 schema. |
 | `scripts/setup-github-app.ts` | GitHub App manifest registration CLI. |
 | `contract/` | JSON Schema 2020-12 for the upload request and the report, plus the v2 API contract docs. |
 | `CHANGELOG.md` | Release history and the v1 to v2 migration table. |
 | `apps.example.json` | Example `apps.json` configuration. |
-| `scripts/verify.sh` | Typecheck, Biome, Vitest, and Wrangler dry run. |
+| `scripts/verify.sh` | Install, typecheck, build, Biome, Worker and Dashboard tests, secret guard, and Wrangler dry run. |
 | `scripts/smoke.sh` | Sends one sample report, over the upload route or the multipart form. |
